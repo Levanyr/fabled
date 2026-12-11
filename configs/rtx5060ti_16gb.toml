@@ -15,32 +15,35 @@ lottery_w = 32
 
 # Tested operating profiles (GB206, 36 SMs, 32 MiB L2, 128-bit GDDR7; measured on 8 GB cards;
 # NVML offset MUST be 0 with --core-voltage, OQ-054; full SM lock).
-# - balanced-uv (900 mV) & efficiency-uv (840 mV): validated on 8 GB cards d2/d3 in B9 Step 4b
-#   (see OQ-056 for cold-start -30 MHz thermal V/f bin step on card d3 during 5-min efficiency-uv soak).
-# - eco (1935 / 810, L2-fit 1536x8448x2304 swz 6): stock-only because stock load voltage is already
-#   815-820 mV (66.0 TH/s @ 81.3 W = 0.812 TH/W); pinning 830 mV raised power to 83.9 W (0.788 TH/W,
-#   OQ-057).
+# - max-uv (2600 / 900 mV, mem 14001, Capped Max rule, B12 V4): 89.5 TH/s @ 139.4-141.3 W (0.633-0.642 TH/W);
+#   stock `max` stays 2900 MHz.
+# - balanced / balanced-uv (2450 / 900 mV, mem 810, L2-fit 1536x8448x2304 swz 6, B12 P4/P5): +10% TH/W.
+# - efficiency-uv (2300 / 840 mV): validated on 8 GB cards d2/d3 in B9 Step 4b (OQ-056).
+# - eco-uv (1935 / 760 mV, mem 810, L2-fit 1536x8448x2304 swz 6, B12 V1): 66.0 TH/s @ 67.7-68.0 W (+19% TH/W,
+#   supersedes OQ-057).
 
 [[profiles]]
 name = "max"
 core_clock_mhz = 2900
-core_offset_mhz = 0
-mem_clock_mhz = 14001
-power_limit_w = 206
-geometry = "efficiency"
-evidence = "internal test notes (measured on 8 GB cards; 10-min soak 2026-12-05; stock only)"
-expect = { th_s = 87.8, w = 188.0, uv = false, stock_th_s = 87.8, stock_w = 188.0 }
-
-[[profiles]]
-name = "balanced"
-core_clock_mhz = 2450
+undervolt_core_clock_mhz = 2600
 core_offset_mhz = 0
 mem_clock_mhz = 14001
 power_limit_w = 206
 geometry = "efficiency"
 undervolt_mv = 900
-evidence = "B9 Step 4b (measured on 8 GB cards d2/d3, 6/6 restarts + 5-min soak, 2026-12-06)"
-expect = { th_s = 84.2, w = 131.3, uv = true }
+evidence = "internal test notes (measured on 8 GB cards d2/d3; V4 Capped Max rule: max-uv 2600/900 mV) + S4 stock max (2900 MHz)"
+expect = { th_s = 89.5, w = 140.4, uv = true, stock_th_s = 87.8, stock_w = 188.0 }
+
+[[profiles]]
+name = "balanced"
+core_clock_mhz = 2450
+core_offset_mhz = 0
+mem_clock_mhz = 810
+power_limit_w = 206
+geometry = "efficiency"
+undervolt_mv = 900
+evidence = "internal test notes (measured on 8 GB cards d2/d3; P4/P5 L2-fit 1536x8448x2304 swz 6 at mem 810, +10% TH/W)"
+expect = { th_s = 83.5, w = 125.5, uv = true, stock_th_s = 83.7, stock_w = 138.1 }
 
 [[profiles]]
 name = "efficiency"
@@ -60,5 +63,6 @@ core_offset_mhz = 0
 mem_clock_mhz = 810
 power_limit_w = 150
 geometry = "default"
-evidence = "B9 Step 4d (measured on 8 GB cards d2/d3; L2-fit 1536x8448x2304; stock 815-820 mV beats 830 mV, OQ-057)"
-expect = { th_s = 66.0, w = 81.3, uv = false, stock_th_s = 66.0, stock_w = 81.3 }
+undervolt_mv = 760
+evidence = "internal test notes (measured on 8 GB cards d2/d3; V1 760 mV, +18.6-19.1% TH/W, supersedes OQ-057) + B9 stock"
+expect = { th_s = 66.0, w = 67.8, uv = true, stock_th_s = 66.0, stock_w = 81.3 }

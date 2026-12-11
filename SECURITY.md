@@ -27,7 +27,7 @@ In scope:
 Out of scope:
 
 - Changing the fixed developer fee in a self-built binary.
-- Reverse engineering the prebuilt kernel library (see LICENSE-KERNELS).
+- Reverse engineering the prebuilt kernel library.
 - Damage from settings the user applied on purpose (overclocking, `--core-voltage`).
 
 ## Hardening notes

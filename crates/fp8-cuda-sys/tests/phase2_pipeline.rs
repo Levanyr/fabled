@@ -1597,6 +1597,16 @@ fn w3_c35_zero_copy_abort_under_2ms_and_stratum_clean_jobs_under_5ms() {
     let w1 = pipe.submit_burst(64, 64, false).unwrap();
     assert_eq!(pipe.collect_burst(w0, 64).unwrap().rounds_executed, 64);
     assert_eq!(pipe.collect_burst(w1, 64).unwrap().rounds_executed, 64);
+    // OQ-071: abort latency is bounded by the in-flight rounds, and this fixed 4096x8192x4096 round takes
+    // ~0.37 ms on the RTX 5090 but ~0.85 ms (5070 Ti) / ~1.6 ms (5060 Ti). Gate: 2 ms, or 3 rounds of this
+    // card when that is longer (timed on a warm 128-round pair; the 5090 keeps the original 2 ms gate).
+    let tw = Instant::now();
+    let w2 = pipe.submit_burst(128, 64, false).unwrap();
+    let w3 = pipe.submit_burst(192, 64, false).unwrap();
+    assert_eq!(pipe.collect_burst(w2, 64).unwrap().rounds_executed, 64);
+    assert_eq!(pipe.collect_burst(w3, 64).unwrap().rounds_executed, 64);
+    let round_ms = tw.elapsed().as_secs_f64() * 1000.0 / 128.0;
+    let abort_gate_ms = 2.0f64.max(3.0 * round_ms);
 
     // 1. Direct zero-copy abort latency test on 64r + 64r in-flight pair (< 2 ms).
     let abort_h = pipe.abort_handle();
@@ -1618,7 +1628,7 @@ fn w3_c35_zero_copy_abort_under_2ms_and_stratum_clean_jobs_under_5ms() {
 
     let abort_ms = done_ts.saturating_duration_since(trig_ts).as_secs_f64() * 1000.0;
     eprintln!(
-        "[w3-c35-abort] 64r+64r zero-copy abort latency = {abort_ms:.3} ms (r0_exec={}, r1_exec={}, latched=({},{}))",
+        "[w3-c35-abort] 64r+64r zero-copy abort latency = {abort_ms:.3} ms (gate {abort_gate_ms:.3} ms, round {round_ms:.3} ms, r0_exec={}, r1_exec={}, latched=({},{}))",
         r0.rounds_executed, r1.rounds_executed, r0.stop_latched, r1.stop_latched
     );
     assert!(
@@ -1635,8 +1645,8 @@ fn w3_c35_zero_copy_abort_under_2ms_and_stratum_clean_jobs_under_5ms() {
         "queued Burst 1 must execute 0 rounds after Burst 0 abort"
     );
     assert!(
-        abort_ms < 2.0,
-        "zero-copy abort latency {abort_ms:.3} ms exceeded 2.0 ms Gate 3.5 target"
+        abort_ms < abort_gate_ms,
+        "zero-copy abort latency {abort_ms:.3} ms exceeded the {abort_gate_ms:.3} ms Gate 3.5 target"
     );
 
     // 2. End-to-end Stratum `mining.notify(..., clean_jobs=true)` preemption latency (< 5 ms).

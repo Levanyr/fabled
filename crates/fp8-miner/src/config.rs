@@ -513,6 +513,13 @@ pub fn plan_mine_tune(
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MinerConfigFile {
+    /// Optional top-level operand mode (`"stock"` default, `"eco"` opt-in; `[miner].operands` also supported).
+    #[serde(default)]
+    pub operands: Option<String>,
+    /// Optional top-level OQ-069 ack allowing `--operands eco` with `--core-voltage` / `-uv` on GB202
+    /// (`[miner].allow_eco_uv` also supported; default false).
+    #[serde(default)]
+    pub allow_eco_uv: Option<bool>,
     #[serde(default)]
     pub miner: MinerSection,
     #[serde(default)]
@@ -581,6 +588,10 @@ pub struct MinerSection {
     /// Optional tested operating profile name (`max`, `balanced`, `efficiency`, `eco`, or `<name>-uv`).
     /// Resolved per GPU from its own SKU table; refused with `autotune = true` in v1.
     pub profile: Option<String>,
+    /// Operand generation mode (`"stock"` default, `"eco"` opt-in low-toggle clean operands).
+    pub operands: Option<String>,
+    /// Explicit OQ-069 ack allowing `--operands eco` with `--core-voltage` / `-uv` on GB202 (default false).
+    pub allow_eco_uv: Option<bool>,
 }
 
 /// The `--power-save` command hooks from `[miner]` (validated as a pair).
@@ -778,6 +789,9 @@ pub struct PerGpuOverride {
     pub l2_resident_shape: bool,
     /// Opt-in experimental NVVDD core-voltage target in mV (`650..=900`, `None` = disabled).
     pub core_voltage_mv: Option<u32>,
+    /// Voltage-offset calculation mode (`auto` default = `curve` on GB202/GB203 high-floor dies,
+    /// `loaded` on GB206 low-floor dies; explicit `loaded` overrides on all dies; `curve` fails closed on low-floor).
+    pub voff_mode: crate::core_voltage::VoffMode,
     /// Geometry selected by `--profile` (`Some("efficiency")` or `Some("default")`), if any.
     pub profile_geometry: Option<String>,
     /// Selected `--profile` name (informational, e.g. `"balanced-uv"`).
@@ -931,13 +945,19 @@ pub fn resolve_profile_overrides(
     let mut overridden: Vec<String> = Vec::new();
     let mut extra_notes: Vec<String> = Vec::new();
 
-    // Core clock (full lock is implied and required by every tested profile).
+    // Core clock (full lock is implied and required by every tested profile; `-uv` may override
+    // via `undervolt_core_clock_mhz`, e.g. RTX 5060 Ti Capped Max 2600 MHz vs stock 2900 MHz).
+    let effective_prof_clk = if want_uv && prof.undervolt_mv.is_some() {
+        prof.undervolt_core_clock_mhz.unwrap_or(prof.core_clock_mhz)
+    } else {
+        prof.core_clock_mhz
+    };
     if let Some(u_clk) = user_override.core_clock_mhz {
-        if u_clk != prof.core_clock_mhz {
+        if u_clk != effective_prof_clk {
             overridden.push(format!("lock {u_clk}"));
         }
     } else {
-        out.core_clock_mhz = Some(prof.core_clock_mhz);
+        out.core_clock_mhz = Some(effective_prof_clk);
     }
     out.core_clock_lock = true;
 
@@ -1900,7 +1920,7 @@ power_limit_w = 450
         // 2. Unknown name lists available profiles.
         let err = format!(
             "{:#}",
-            resolve_profile_overrides(&sku90, "eco", &PerGpuOverride::default()).unwrap_err()
+            resolve_profile_overrides(&sku90, "turbo", &PerGpuOverride::default()).unwrap_err()
         );
         assert!(
             err.contains("available:") && err.contains("max") && err.contains("balanced-uv"),
@@ -1927,17 +1947,84 @@ power_limit_w = 450
             no_tbl.notes
         );
 
-        // 4. `-uv` on a profile without `undervolt_mv` (5060 Ti max-uv) -> stock + note.
-        let max60 =
+        // 4. RTX 5060 Ti max (stock 2900) vs max-uv (Capped Max 2600 / 900 mV) + eco-uv (760 mV)
+        //    + balanced / balanced-uv (mem 810), plus synthetic stock-only `-uv` fallback.
+        let max60_stock =
+            resolve_profile_overrides(&sku60, "max", &PerGpuOverride::default()).unwrap();
+        assert_eq!(max60_stock.overrides.core_clock_mhz, Some(2900));
+        assert_eq!(max60_stock.overrides.core_offset_mhz, Some(0));
+        assert_eq!(max60_stock.overrides.mem_clock_mhz, Some(14001));
+        assert_eq!(max60_stock.overrides.core_voltage_mv, None);
+        assert!(!max60_stock.profile_supplied_undervolt);
+
+        let max60_uv =
             resolve_profile_overrides(&sku60, "max-uv", &PerGpuOverride::default()).unwrap();
-        assert_eq!(max60.overrides.core_clock_mhz, Some(2900));
-        assert_eq!(max60.overrides.core_offset_mhz, Some(0));
-        assert_eq!(max60.overrides.core_voltage_mv, None);
-        assert!(!max60.profile_supplied_undervolt);
+        assert_eq!(max60_uv.overrides.core_clock_mhz, Some(2600));
+        assert_eq!(max60_uv.overrides.core_offset_mhz, Some(0));
+        assert_eq!(max60_uv.overrides.mem_clock_mhz, Some(14001));
+        assert_eq!(max60_uv.overrides.power_limit_w, Some(206));
+        assert_eq!(max60_uv.overrides.core_voltage_mv, Some(900));
+        assert!(max60_uv.profile_supplied_undervolt);
+
+        let eco60_uv =
+            resolve_profile_overrides(&sku60, "eco-uv", &PerGpuOverride::default()).unwrap();
+        assert_eq!(eco60_uv.overrides.core_clock_mhz, Some(1935));
+        assert_eq!(eco60_uv.overrides.mem_clock_mhz, Some(810));
+        assert_eq!(eco60_uv.overrides.core_voltage_mv, Some(760));
+        assert!(eco60_uv.profile_supplied_undervolt);
+
+        for p_name in ["balanced", "balanced-uv"] {
+            let bal60 =
+                resolve_profile_overrides(&sku60, p_name, &PerGpuOverride::default()).unwrap();
+            assert_eq!(bal60.overrides.core_clock_mhz, Some(2450));
+            assert_eq!(bal60.overrides.mem_clock_mhz, Some(810));
+            assert_eq!(
+                bal60.overrides.core_voltage_mv,
+                if p_name == "balanced-uv" {
+                    Some(900)
+                } else {
+                    None
+                }
+            );
+        }
+
+        // RTX 5070 Ti max & max-uv: mem 810.
+        for p_name in ["max", "max-uv"] {
+            let max70 =
+                resolve_profile_overrides(&sku70, p_name, &PerGpuOverride::default()).unwrap();
+            assert_eq!(max70.overrides.core_clock_mhz, Some(2550));
+            assert_eq!(max70.overrides.mem_clock_mhz, Some(810));
+            assert_eq!(
+                max70.overrides.core_voltage_mv,
+                if p_name == "max-uv" { Some(820) } else { None }
+            );
+        }
+
+        // RTX 5090 balanced-uv (775 mV) & max-uv (770 mV).
+        let bal90_uv =
+            resolve_profile_overrides(&sku90, "balanced-uv", &PerGpuOverride::default()).unwrap();
+        assert_eq!(bal90_uv.overrides.core_voltage_mv, Some(775));
+        let max90_uv =
+            resolve_profile_overrides(&sku90, "max-uv", &PerGpuOverride::default()).unwrap();
+        assert_eq!(max90_uv.overrides.core_voltage_mv, Some(770));
+
+        // `-uv` on a profile without `undervolt_mv` -> stock + note.
+        let mut stock_only_sku = sku60.clone();
+        stock_only_sku.profiles[0].undervolt_mv = None;
+        stock_only_sku.profiles[0].undervolt_core_clock_mhz = None;
+        let fallback_uv =
+            resolve_profile_overrides(&stock_only_sku, "max-uv", &PerGpuOverride::default())
+                .unwrap();
+        assert_eq!(fallback_uv.overrides.core_clock_mhz, Some(2900));
+        assert_eq!(fallback_uv.overrides.core_voltage_mv, None);
+        assert!(!fallback_uv.profile_supplied_undervolt);
         assert!(
-            max60.notes.iter().any(|n| n.contains("stock voltage")),
+            fallback_uv
+                .notes
+                .iter()
+                .any(|n| n.contains("stock voltage")),
             "{:?}",
-            max60.notes
+            fallback_uv.notes
         );
 
         // 5. Field-by-field precedence: user overrides win and are logged.

@@ -138,7 +138,7 @@ struct PendingClockRestore {
     power_save: Option<PowerSaveExit>,
     /// D12: LACT profile re-applied last (an NVML offset replaced its curve).
     lact_profile: Option<String>,
-    /// Opt-in `--core-voltage` preimage for voltage restore (`rail cap -> curve shift -> rail floor`).
+    /// Opt-in `--core-voltage` preimage for the voltage restore (`rail cap -> curve shift -> rail floor`).
     core_voltage_preimage: Option<CoreVoltagePreimage>,
 }
 
@@ -347,6 +347,8 @@ pub struct MineConfig {
     /// `--power-save` command hooks from the local TOML (`[miner].power_save_on_cmd` /
     /// `power_save_off_cmd`); `None` uses direct NVML memory locks.
     pub power_save_hooks: Option<crate::config::PowerSaveHooks>,
+    /// Operand mode (`Stock` default, `Eco` opt-in low-toggle clean operands).
+    pub operand_mode: fp8_protocol::OperandMode,
 }
 
 #[derive(Clone)]
@@ -676,6 +678,9 @@ impl MinerClockGuards {
                 .with_context(|| {
                     format!("GPU [{dev_idx}] (pci={pci}) --core-voltage {target_mv} mV")
                 })? {
+                    crate::core_voltage::resolve_voff_mode(ov.voff_mode, &probe).with_context(
+                        || format!("GPU [{dev_idx}] (pci={pci}) --core-voltage {target_mv} mV"),
+                    )?;
                     prechecked_probes.insert(*dev_idx, probe);
                 }
             }
@@ -1018,12 +1023,6 @@ impl MinerClockGuards {
                             "GPU [{dev_idx}] (pci={pci}): REFUSED --core-voltage {target_mv} mV because the full SM clock lock was not applied"
                         );
                     };
-                    // Batch 9 Step 2 + Batch 11 Q61 (OQ-061): defer the voltage apply on
-                    // ALL dies until after 15 s warm-up + 5 s 5 Hz loaded sampling so the
-                    // curve shift always uses the true loaded rail voltage rather than an idle P8
-                    // reading (which fell back to 820 mV on cold RTX 5090 balanced-uv and
-                    // clipped SM clock by 135 MHz). Zero voltage writes / journal voltage fields
-                    // until the loaded sample completes.
                     let floor_mv = prechecked_probes.get(dev_idx).map_or(0.0, |p| {
                         crate::core_voltage::stock_floor_uv(p) as f64 / 1000.0
                     });
@@ -1032,18 +1031,112 @@ impl MinerClockGuards {
                     } else {
                         "high-floor die"
                     };
-                    ok!(
-                        "[core-voltage][gpu={dev_idx} pci={pci}] deferred loaded-ref apply ({die_kind}, stock rail floor={floor_mv:.1} mV): mining at stock voltage for 15 s warm-up + 5 s loaded sample before applying {target_mv} mV at lock {lock_mhz} MHz"
-                    );
-                    let mut restores = guard_out.restores.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(e) = restores.iter_mut().find(|e| e.dev_idx == *dev_idx) {
-                        e.deferred_core_voltage = Some(DeferredCoreVoltagePlan {
+
+                    let effective_voff = match prechecked_probes.get(dev_idx) {
+                        Some(probe) => crate::core_voltage::resolve_voff_mode(ov.voff_mode, probe)?,
+                        None => crate::core_voltage::resolve_voff_mode_for_die(
+                            ov.voff_mode,
+                            is_low_floor,
+                        )?,
+                    };
+
+                    if effective_voff == crate::core_voltage::EffectiveVoffMode::Curve {
+                        info!(
+                            "[core-voltage][gpu={dev_idx} pci={pci}] curve-mode immediate apply ({die_kind}, voff-mode={}->{effective_voff}, stock rail floor={floor_mv:.1} mV): reading the runtime V/f curve after offset+lock before applying {target_mv} mV at lock {lock_mhz} MHz",
+                            ov.voff_mode
+                        );
+                        let res = crate::core_voltage::apply_live_curve(
+                            pci,
                             target_mv,
                             lock_mhz,
                             autotune,
-                            configured_offset_mhz: applied_core_offset_mhz.unwrap_or(0),
-                            base_journal: base_journal.clone(),
-                        });
+                            true,
+                            applied_core_offset_mhz.unwrap_or(0),
+                            |pre| {
+                                let dir = crate::restore_journal::journal_dir().ok_or_else(|| {
+                                    anyhow::anyhow!(
+                                        "no writable restore journal directory ($FP8_RUNTIME_DIR, /run/fp8-miner, $XDG_RUNTIME_DIR) — refusing voltage write without durable preimage"
+                                    )
+                                })?;
+                                let mut j = base_journal.clone();
+                                j.orig_volt_floor_off_uv = Some(pre.orig_floor_off_uv);
+                                j.orig_volt_cap_off_uv = Some(pre.orig_cap_off_uv);
+                                j.orig_curve_shift_uv = Some(pre.orig_curve_shift_uv);
+                                j.rm_voltage_driver = Some(pre.driver_version.clone());
+                                crate::restore_journal::write_in(&dir, &j)?;
+                                Ok(())
+                            },
+                        );
+                        match res {
+                            Ok((pre, plan, f_at_cap)) => {
+                                ok!(
+                                    "[core-voltage][gpu={dev_idx} pci={pci}] curve-mode applied {target_mv} mV: V_status={:.1} mV, shift={} uV ({:.2} mV, capped={}), post-readback F(cap)={} MHz >= lock {} MHz",
+                                    f64::from(plan.v_status_uv) / 1000.0,
+                                    plan.shift_uv,
+                                    f64::from(plan.shift_uv) / 1000.0,
+                                    plan.capped,
+                                    f_at_cap,
+                                    lock_mhz
+                                );
+                                if let Ok(mut pending) = pending_clock_restores().lock()
+                                    && let Some(p) =
+                                        pending.iter_mut().find(|p| p.dev_idx == *dev_idx)
+                                {
+                                    p.core_voltage_preimage = Some(pre.clone());
+                                }
+                                {
+                                    let mut restores = guard_out
+                                        .restores
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    if let Some(e) =
+                                        restores.iter_mut().find(|e| e.dev_idx == *dev_idx)
+                                    {
+                                        e.core_voltage_preimage = Some(pre);
+                                        e.deferred_core_voltage = None;
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                let msg = format!("{err:#}");
+                                if msg.contains("low-floor") {
+                                    return Err(err);
+                                }
+                                warn!(
+                                    "WARN: [core-voltage][gpu={dev_idx} pci={pci}] curve-mode undervolt refused ({msg}); fail-closed, continuing at stock voltage"
+                                );
+                                let mut restores =
+                                    guard_out.restores.lock().unwrap_or_else(|e| e.into_inner());
+                                if let Some(e) = restores.iter_mut().find(|e| e.dev_idx == *dev_idx)
+                                {
+                                    e.core_voltage_active = false;
+                                    e.core_voltage_preimage = None;
+                                    e.deferred_core_voltage = None;
+                                }
+                            }
+                        }
+                    } else {
+                        // Batch 9 Step 2 + Batch 11 Q61 (OQ-061): defer the voltage apply on
+                        // ALL dies until after 15 s warm-up + 5 s 5 Hz loaded sampling so the
+                        // curve shift always uses the true loaded rail voltage rather than an idle P8
+                        // reading (which fell back to 820 mV on cold RTX 5090 balanced-uv and
+                        // clipped SM clock by 135 MHz). Zero voltage writes / journal voltage fields
+                        // until the loaded sample completes.
+                        ok!(
+                            "[core-voltage][gpu={dev_idx} pci={pci}] deferred loaded-ref apply ({die_kind}, voff-mode={}->{effective_voff}, stock rail floor={floor_mv:.1} mV): mining at stock voltage for 15 s warm-up + 5 s loaded sample before applying {target_mv} mV at lock {lock_mhz} MHz",
+                            ov.voff_mode
+                        );
+                        let mut restores =
+                            guard_out.restores.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(e) = restores.iter_mut().find(|e| e.dev_idx == *dev_idx) {
+                            e.deferred_core_voltage = Some(DeferredCoreVoltagePlan {
+                                target_mv,
+                                lock_mhz,
+                                autotune,
+                                configured_offset_mhz: applied_core_offset_mhz.unwrap_or(0),
+                                base_journal: base_journal.clone(),
+                            });
+                        }
                     }
                 }
             }
@@ -2443,6 +2536,9 @@ pub fn run_miner(cfg: MineConfig) -> Result<MinerExitStatus> {
 
     set_unsafe_dev_fee_override(cfg.unsafe_dev_fee_override);
     crate::ui::print_banner();
+    if cfg.operand_mode.is_eco() {
+        info!("operands: eco (opt-in)");
+    }
     let (configured_dev_fee_pct, fee_lock_reason) = match cfg.source {
         MineSourceKind::Sim { .. } => (0.0, Some("locked to 0% in simulation mode")),
         _ if cfg.dev_fee_pct <= 0.0 => (0.0, None),
@@ -2698,6 +2794,9 @@ pub fn run_miner(cfg: MineConfig) -> Result<MinerExitStatus> {
                 .as_str()
                 .into(),
             power_save_reason: None,
+            operands: cfg.operand_mode.as_str().into(),
+            median_sm_clock_mhz: None,
+            last_active_burst_tflops: 0.0,
         });
         let ctrl = GpuWatchdogControls::new(canonical_pci.clone());
         controls_map.insert(dev_idx, ctrl.clone());
@@ -3308,6 +3407,33 @@ pub fn run_miner(cfg: MineConfig) -> Result<MinerExitStatus> {
                     };
                     store_v.update_gpu(task.device_idx, |g| g.hits_verified += 1);
 
+                    #[cfg(feature = "dev-build")]
+                    if matches!(task.job.upstream, ActiveUpstreamJob::Sim)
+                        && let Ok(dump_dir) = std::env::var("FP8_DUMP_PROOFS_DIR")
+                        && !dump_dir.trim().is_empty()
+                    {
+                        static DUMP_SEQ: std::sync::atomic::AtomicU64 =
+                            std::sync::atomic::AtomicU64::new(0);
+                        let seq = DUMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                        if seq < 64 {
+                            let _ = std::fs::create_dir_all(&dump_dir);
+                            let fname = format!(
+                                "gpu{}_k{}_j{}_s{:03}.proof",
+                                task.device_idx,
+                                task.pipe_cfg.k,
+                                task.job.seq,
+                                seq
+                            );
+                            let mut blob = Vec::with_capacity(
+                                76 + 4 + verified.serialized_bytes().len(),
+                            );
+                            blob.extend_from_slice(verified.proposed_header_bytes());
+                            blob.extend_from_slice(&task.job.nbits.to_le_bytes());
+                            blob.extend_from_slice(verified.serialized_bytes());
+                            let _ = std::fs::write(std::path::Path::new(&dump_dir).join(fname), blob);
+                        }
+                    }
+
                     // Compare user shares against `user_latest_job` so dev-fee transitions never drop valid user shares (M3).
                     let stale = if task.job.is_dev_fee {
                         let cur = job_slot_v.read().unwrap();
@@ -3555,6 +3681,7 @@ pub fn run_miner(cfg: MineConfig) -> Result<MinerExitStatus> {
         let autotune = cfg.autotune;
         let vf_backoff_floor = cfg.vf_backoff_floor;
         let yield_on_load = cfg.yield_on_load;
+        let operand_mode_w = cfg.operand_mode;
         let gpu_ov_for_vf = gpu_overrides.get(&dev_idx).cloned();
 
         let handle = thread::Builder::new()
@@ -4777,7 +4904,10 @@ pub fn run_miner(cfg: MineConfig) -> Result<MinerExitStatus> {
                     if pipe.is_none() {
                         match GpuPipeline::new(pipe_cfg) {
                             Ok(mut new_pipe) => {
-                                if let Err(e) = new_pipe.clear_hits() {
+                                if let Err(e) = new_pipe
+                                    .set_operand_mode(operand_mode_w, nonce)
+                                    .and_then(|()| new_pipe.clear_hits())
+                                {
                                     drop(new_pipe);
                                     if handle_gpu_error(
                                         e,
@@ -4800,6 +4930,7 @@ pub fn run_miner(cfg: MineConfig) -> Result<MinerExitStatus> {
                                     new_pipe.vram_bytes() as f64 / (1024.0 * 1024.0);
                                 store_w.update_gpu(dev_idx, |g| {
                                     g.static_vram_mib = actual_vram_mib;
+                                    g.operands = operand_mode_w.as_str().into();
                                     g.status = "waiting_job".into();
                                     g.zero_instantaneous_rates();
                                     g.last_heartbeat_unix_s = unix_now_s();
@@ -5410,6 +5541,7 @@ pub fn run_miner(cfg: MineConfig) -> Result<MinerExitStatus> {
                             g.rounds_completed += u64::from(executed);
                             g.effective_tflops = smooth_wall;
                             g.burst_tflops = smooth_burst;
+                            g.last_active_burst_tflops = smooth_burst;
                             g.gpu_share_pct = eff_share;
                             g.tiles_per_sec = smooth_tps;
                             g.last_round_ms = round_ms;
@@ -5554,6 +5686,40 @@ pub fn run_miner(cfg: MineConfig) -> Result<MinerExitStatus> {
         final_snap.total_hits_dropped_backpressure,
         final_snap.total_hits_ring_overflow
     );
+    for g in &final_snap.gpus {
+        if let Some(med_sm) = g.median_sm_clock_mhz
+            && let Some(peak_tmacs) =
+                crate::power_metrics::compute_fp8_tensor_peak_tmacs(g.sm_count, med_sm)
+        {
+            let kernel_tmacs =
+                (g.last_active_burst_tflops > 0.0).then_some(g.last_active_burst_tflops * 0.5);
+            let kernel_pct = kernel_tmacs.and_then(|k| {
+                crate::power_metrics::compute_fp8_peak_pct_tmacs(g.sm_count, med_sm, k)
+            });
+            let wall_ths = if final_snap.uptime_s > 0 && g.rounds_completed > 0 {
+                let macs = (g.m as f64) * (g.n as f64) * (g.k as f64) * (g.rounds_completed as f64);
+                Some(macs / (final_snap.uptime_s as f64) / 1e12)
+            } else {
+                None
+            };
+            let wall_pct = wall_ths.and_then(|w| {
+                crate::power_metrics::compute_fp8_peak_pct_tmacs(g.sm_count, med_sm, w)
+            });
+            let k_str = match (kernel_tmacs, kernel_pct) {
+                (Some(k), Some(p)) => format!("{k:.2} TMAC/s ({p:.2}% peak)"),
+                _ => "N/A".into(),
+            };
+            let w_str = match (wall_ths, wall_pct) {
+                (Some(w), Some(p)) => format!("{w:.2} TH/s ({p:.2}% peak)"),
+                (Some(w), None) => format!("{w:.2} TH/s"),
+                _ => "N/A".into(),
+            };
+            info!(
+                "  gpu={} tensor peak ({} SMs x 1024 MAC/clk @ {:.0} MHz med = {:.2} TMAC/s): kernel {} | full-wall {}",
+                g.device_idx, g.sm_count, med_sm, peak_tmacs, k_str, w_str
+            );
+        }
+    }
 
     if fatal.is_fatal() {
         let reason = fatal
@@ -6665,14 +6831,48 @@ mod tests {
             (2048, 8960, 3072, 10)
         );
 
-        // RTX 5060 Ti: efficiency geometry -> 1536x4608x4096 swz 6; Eco (mem 810) -> L2-fit 1536x8448x2304 swz 6.
+        // RTX 5060 Ti: efficiency geometry -> 1536x4608x4096 swz 6; mem 810 (balanced/balanced-uv/eco) -> L2-fit 1536x8448x2304 swz 6.
         assert_eq!(
             resolve_profile_shape_for_sku(&sku60, Some("efficiency"), Some(14001)),
             (1536, 4608, 4096, 6)
         );
         assert_eq!(
+            resolve_profile_shape_for_sku(&sku60, Some("efficiency"), Some(810)),
+            (1536, 8448, 2304, 6)
+        );
+        assert_eq!(
             resolve_profile_shape_for_sku(&sku60, Some("default"), Some(810)),
             (1536, 8448, 2304, 6)
+        );
+
+        // B12b end-to-end profile -> shape verification for every changed profile.
+        let bal60 = crate::config::resolve_profile_overrides(
+            &sku60,
+            "balanced-uv",
+            &crate::config::PerGpuOverride::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_profile_shape_for_sku(
+                &sku60,
+                bal60.geometry.as_deref(),
+                bal60.overrides.mem_clock_mhz
+            ),
+            (1536, 8448, 2304, 6)
+        );
+        let max70 = crate::config::resolve_profile_overrides(
+            &sku70,
+            "max-uv",
+            &crate::config::PerGpuOverride::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_profile_shape_for_sku(
+                &sku70,
+                max70.geometry.as_deref(),
+                max70.overrides.mem_clock_mhz
+            ),
+            (2048, 8960, 3072, 10)
         );
 
         // RTX 5090: every profile -> 3840x13056x4096 swz 6.

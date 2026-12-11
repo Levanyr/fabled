@@ -47,6 +47,8 @@ pub struct PowerWindowSummary {
     pub avg_power_w: Option<f64>,
     pub max_power_w: Option<f64>,
     pub avg_sm_clock_mhz: Option<f64>,
+    /// Live median SM clock (MHz) over the timed window (B14 Step 0 tensor-peak reference).
+    pub median_sm_clock_mhz: Option<f64>,
     pub avg_temp_c: Option<f64>,
     pub max_temp_c: Option<f64>,
     /// Bitwise OR of every sampled clocks-event (throttle) reason mask.
@@ -122,10 +124,11 @@ pub fn summarize(
         out.buf_min_w = extras.buf_powers_w.iter().copied().reduce(f64::min);
     }
     let pw: Vec<f64> = samples.iter().filter_map(|s| s.fast.power_w).collect();
-    let clk: Vec<f64> = samples
+    let clk_u32: Vec<u32> = samples
         .iter()
-        .filter_map(|s| s.fast.sm_clock_mhz.map(f64::from))
+        .filter_map(|s| s.fast.sm_clock_mhz.filter(|&c| c > 0))
         .collect();
+    let clk: Vec<f64> = clk_u32.iter().copied().map(f64::from).collect();
     let tc: Vec<f64> = samples.iter().filter_map(|s| s.fast.temp_c).collect();
     let masks: Vec<u64> = samples
         .iter()
@@ -143,6 +146,11 @@ pub fn summarize(
     };
     out.avg_sm_clock_mhz = if clk.len() >= MIN_SAMPLES {
         mean(&clk)
+    } else {
+        None
+    };
+    out.median_sm_clock_mhz = if clk_u32.len() >= MIN_SAMPLES {
+        crate::power_metrics::SmClockStats::from_samples(&clk_u32).map(|s| s.median_mhz)
     } else {
         None
     };
@@ -279,6 +287,7 @@ mod tests {
         assert_eq!(sum.samples, 9);
         assert_eq!(sum.avg_power_w, None);
         assert_eq!(sum.avg_sm_clock_mhz, None);
+        assert_eq!(sum.median_sm_clock_mhz, None);
         assert_eq!(sum.mem_clock_mhz, Some(14001));
     }
 
@@ -299,6 +308,7 @@ mod tests {
         assert!((sum.avg_power_w.unwrap() - 555.0).abs() < 1e-9);
         assert_eq!(sum.max_power_w, Some(560.0));
         assert!((sum.avg_sm_clock_mhz.unwrap() - 2295.0).abs() < 1e-9);
+        assert!((sum.median_sm_clock_mhz.unwrap() - 2295.0).abs() < 1e-9);
         assert_eq!(sum.throttle_mask_or, Some(0x44));
         assert!((sum.sw_pwr_pct.unwrap() - 50.0).abs() < 1e-9);
         assert!((sum.hw_slow_pct.unwrap() - 5.0).abs() < 1e-9);

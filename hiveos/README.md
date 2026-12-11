@@ -1,6 +1,6 @@
-# FP8 Engine — HiveOS Custom Miner Package
+# Fabled — HiveOS Custom Miner Package
 
-This directory contains the standard HiveOS custom miner integration scripts for **FP8 Engine** (`fp8-miner`, NVIDIA Blackwell `sm_120+` Pearl Certificate v4 FP8 miner).
+This directory contains the standard HiveOS custom miner integration scripts for **Fabled** (`fp8-miner`, NVIDIA Blackwell `sm_120+` Pearl Certificate v4 FP8 miner).
 
 ## Files
 
@@ -11,12 +11,14 @@ This directory contains the standard HiveOS custom miner integration scripts for
 
 ## Packaging a Portable HiveOS Custom Miner Archive
 
-HiveOS images use Ubuntu 22.04 (`glibc 2.35`) with NVIDIA `575.51+` Blackwell drivers. Always package a portable binary built against **CUDA 12.9 (`cudart_static`) + Ubuntu 22.04** rather than a bleeding-edge host distro binary (`CUDA 13.4` / `glibc 2.39+`):
+Most users should take the ready-made `fp8-miner-<version>-hiveos.tar.gz` from the release page.
+
+HiveOS images use Ubuntu 22.04 (`glibc 2.35`) with NVIDIA `575.51+` Blackwell drivers, so a self-built binary must be built on Ubuntu 22.04 (or an equally old glibc), not on a newer distro:
 
 ```bash
-# 1. Build portable CUDA 12.9.1 + Ubuntu 22.04 binary in Docker and package for HiveOS:
-./scripts/build_portable_cuda129.sh dist/cuda12.9-ubuntu22.04
-./scripts/package_hiveos.sh --bin dist/cuda12.9-ubuntu22.04/fp8-miner --out-dir dist
+# On Ubuntu 22.04, with the release kernel library next to its .sha256 manifest:
+FP8_KERNELS_PREBUILT=/path/to/libfabled_kernels.a cargo build --release -p fp8-miner
+./scripts/package_hiveos.sh --bin target/release/fp8-miner --out-dir dist
 ```
 
 This produces `dist/fp8-miner-1.0.0-rc.1-hiveos.tar.gz` (and `.sha256`) with top-level folder `fp8-miner/`, `0` dynamic CUDA `.so` dependencies, and `GLIBC <= 2.35`.

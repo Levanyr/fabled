@@ -54,10 +54,13 @@ fi
 if [[ -z "$BIN_PATH" ]]; then
     if [[ -x "$REPO_ROOT/dist/cuda12.9-ubuntu22.04/fp8-miner" ]]; then
         BIN_PATH="$REPO_ROOT/dist/cuda12.9-ubuntu22.04/fp8-miner"
-    else
-        echo "[INFO] No --bin supplied; building portable CUDA 12.9 binary via scripts/build_portable_cuda129.sh..."
+    elif [[ -x "$REPO_ROOT/scripts/build_portable_cuda129.sh" ]]; then
+        echo "[INFO] No --bin supplied; building the portable CUDA 12.9 binary..."
         "$REPO_ROOT/scripts/build_portable_cuda129.sh" "$OUT_DIR/cuda12.9-ubuntu22.04"
         BIN_PATH="$OUT_DIR/cuda12.9-ubuntu22.04/fp8-miner"
+    else
+        echo "[FAIL] pass --bin <fp8-miner built on Ubuntu 22.04 / glibc 2.35>" >&2
+        exit 1
     fi
 fi
 
@@ -78,13 +81,13 @@ fi
 
 MAX_GLIBC="$(objdump -T "$BIN_PATH" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1 || true)"
 if [[ "$ALLOW_HOST_GLIBC" -ne 1 && -n "$MAX_GLIBC" ]] && ! printf '%s\nGLIBC_2.35\n' "$MAX_GLIBC" | sort -CV; then
-    echo "[FAIL] Binary requires $MAX_GLIBC (> GLIBC_2.35); build with ./scripts/build_portable_cuda129.sh for HiveOS!" >&2
+    echo "[FAIL] Binary requires $MAX_GLIBC (> GLIBC_2.35); build on Ubuntu 22.04 (glibc 2.35) for HiveOS!" >&2
     exit 1
 fi
 
 MAX_GLIBCXX="$(objdump -T "$BIN_PATH" | grep -o 'GLIBCXX_[0-9.]*' | sort -uV | tail -n1 || true)"
 if [[ "$ALLOW_HOST_GLIBC" -ne 1 && -n "$MAX_GLIBCXX" ]] && ! printf '%s\nGLIBCXX_3.4.30\n' "$MAX_GLIBCXX" | sort -CV; then
-    echo "[FAIL] Binary requires $MAX_GLIBCXX (> GLIBCXX_3.4.30); build with ./scripts/build_portable_cuda129.sh for HiveOS!" >&2
+    echo "[FAIL] Binary requires $MAX_GLIBCXX (> GLIBCXX_3.4.30); build on Ubuntu 22.04 (glibc 2.35) for HiveOS!" >&2
     exit 1
 fi
 
@@ -116,6 +119,7 @@ install -m 0755 "$HIVE_DIR/h-config.sh" "$PKG_DIR/h-config.sh"
 install -m 0755 "$HIVE_DIR/h-run.sh" "$PKG_DIR/h-run.sh"
 install -m 0755 "$HIVE_DIR/h-stats.sh" "$PKG_DIR/h-stats.sh"
 install -m 0644 "$HIVE_DIR/README.md" "$PKG_DIR/README.md"
+install -m 0644 "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$PKG_DIR/THIRD_PARTY_NOTICES.md"
 
 ARCHIVE_NAME="${CUSTOM_NAME}-${CUSTOM_VERSION}-hiveos.tar.gz"
 ARCHIVE_PATH="$OUT_DIR/$ARCHIVE_NAME"

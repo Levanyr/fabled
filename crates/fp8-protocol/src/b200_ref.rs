@@ -300,6 +300,56 @@ fn eval_cell(a_row: &[u8], b_col: &[u8], initial: f32, has_acc: bool, k: usize) 
     Ok(final_value)
 }
 
+#[cfg(test)]
+pub(crate) fn matmul_fp8_max_abs_partials(
+    a: &[u8],
+    b: &[u8],
+    m: usize,
+    n: usize,
+    k: usize,
+) -> Result<Vec<f32>> {
+    let mut out = vec![0.0f32; m * n];
+    let group_size = MMA_GROUP_PRODUCTS + 1;
+    for i in 0..m {
+        let a_row = &a[i * k..(i + 1) * k];
+        for j in 0..n {
+            let b_col = &b[j * k..(j + 1) * k];
+            let mut accumulator = [GFloat {
+                sign: false,
+                exponent: FP8_PRODUCT_ZERO_EXP,
+                significand: 0,
+            }; MMA_GROUP_PRODUCTS + 1];
+            let mut max_abs = 0.0f32;
+            let mut used = 1;
+            for (a_group, b_group) in a_row
+                .chunks(MMA_GROUP_PRODUCTS)
+                .zip(b_col.chunks(MMA_GROUP_PRODUCTS))
+            {
+                for ((slot, &a_code), &b_code) in
+                    accumulator[1..].iter_mut().zip(a_group).zip(b_group)
+                {
+                    *slot = FP8_PRODUCTS[a_code as usize][b_code as usize];
+                }
+                used = a_group.len() + 1;
+                if used == group_size {
+                    let collapsed: f32 =
+                        windowed_group_sum(&accumulator, FP8_PRODUCT_ZERO_EXP, B200_FP8_WIDTH)
+                            .try_into()?;
+                    max_abs = max_abs.max(collapsed.abs());
+                    accumulator[0] = GFloat::try_from(collapsed)?;
+                    used = 1;
+                }
+            }
+            let final_value: f32 =
+                windowed_group_sum(&accumulator[..used], FP8_PRODUCT_ZERO_EXP, B200_FP8_WIDTH)
+                    .try_into()?;
+            max_abs = max_abs.max(final_value.abs());
+            out[i * n + j] = max_abs;
+        }
+    }
+    Ok(out)
+}
+
 /// Bit-exact `B200::matmul_fp8`: `a` is `m x k`, `b` is `n x k` (transposed logical B),
 /// optional `acc` is `m x n` row-major carry-in.
 pub fn matmul_fp8(

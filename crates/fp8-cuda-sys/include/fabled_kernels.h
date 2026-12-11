@@ -170,6 +170,11 @@ int32_t fp8_gemm_cublaslt_bench(int32_t device_idx, int32_t m, int32_t n, int32_
 int32_t fp8_pipeline_create(const Fp8PipelineConfig* cfg, Fp8PipelineHandle** handle_out);
 void fp8_pipeline_destroy(Fp8PipelineHandle* handle);
 size_t fp8_pipeline_vram_bytes(const Fp8PipelineHandle* handle);
+double fp8_pipeline_last_kernel_ms(const Fp8PipelineHandle* handle);
+/* Operand mode: 0 = stock, 1 = eco v1, 2 = eco v2 (see OperandMode in fp8-cuda-sys). */
+int32_t fp8_pipeline_set_operand_mode(Fp8PipelineHandle* handle, uint32_t operand_mode);
+int32_t fp8_pipeline_set_eco_seeds(Fp8PipelineHandle* handle, const uint8_t* seed_a_32b,
+                                   const uint8_t* seed_b_32b);
 int32_t fp8_pipeline_update_job(Fp8PipelineHandle* handle, const Fp8JobDesc* job);
 int32_t fp8_pipeline_run_rounds(Fp8PipelineHandle* handle, uint64_t start_nonce,
                                 uint32_t num_rounds, int32_t stop_on_hit,
@@ -224,6 +229,9 @@ int32_t fp8_prep_opt1_selftest_host(int32_t device_idx, uint32_t warps, uint64_t
 int32_t fp8_prep_swar_quad_selftest_host(int32_t device_idx, uint32_t samples,
                                          uint64_t* mismatches_out_2);
 int64_t fp8_frag_layout_selftest_host(int32_t rows, int32_t k);
+int32_t fp8_eco_fill_host(int32_t device_idx, uint32_t side, int32_t rows, int32_t k,
+                          const uint8_t* seed_32b, uint64_t round_nonce, int8_t* out_host);
+int32_t fp8_eco_set_pattern_host(int32_t device_idx, uint32_t operand_mode);
 int32_t fp8_diag_ts_dump_csv(int32_t device, const char* path);
 
 /* ---- Experimental core-voltage control (Linux, root, allowlisted drivers only) -------------- */
@@ -257,6 +265,26 @@ typedef struct Fp8VctlProbe { /* 304 bytes */
     Fp8VctlLimit cap;
 } Fp8VctlProbe;
 
+#define FP8_VCTL_VF_GPC_POINTS 127u
+
+typedef struct Fp8VctlVfPoint { /* 32 bytes, one runtime V/F curve point */
+    uint32_t index;
+    uint32_t eff_uv;
+    uint32_t eff_mhz;
+    uint32_t src_uv;
+    uint32_t base_mhz_q16;
+    int32_t off_khz;
+    int32_t off_uv;
+    uint32_t _reserved;
+} Fp8VctlVfPoint;
+
+typedef struct Fp8VctlVfInfo { /* 16 bytes */
+    uint32_t info_hdr;
+    uint32_t active_points;
+    uint32_t max_idx;
+    uint32_t count; /* points written (FP8_VCTL_VF_GPC_POINTS) */
+} Fp8VctlVfInfo;
+
 int32_t fp8_vctl_open(const char* canonical_pci_bus_id, uint32_t pci_bus, Fp8Vctl** out,
                       char* err, size_t err_len);
 void fp8_vctl_close(Fp8Vctl* h);
@@ -264,6 +292,12 @@ int32_t fp8_vctl_probe(Fp8Vctl* h, Fp8VctlProbe* out, char* err, size_t err_len)
 int32_t fp8_vctl_read_meas_volt_uv(Fp8Vctl* h, uint32_t* uv_out); /* 0 = ok */
 int32_t fp8_vctl_set_limit_offset(Fp8Vctl* h, uint32_t which, int32_t new_off_uv,
                                   Fp8VctlLimit* readback, char* err, size_t err_len);
+/* Reads the runtime V/F curve (zero writes); pts must hold FP8_VCTL_VF_GPC_POINTS entries. */
+int32_t fp8_vctl_read_vf_status(Fp8Vctl* h, Fp8VctlVfPoint* pts, uint32_t cap,
+                                Fp8VctlVfInfo* info_out, char* err, size_t err_len);
+int32_t fp8_vctl_read_temp_c(Fp8Vctl* h, uint32_t* out); /* 0 = ok */
+/* Checks the V/F table parser on synthetic tables (no driver access); 0 = all cases pass. */
+int32_t fp8_vctl_parse_selftest(void);
 int32_t fp8_vctl_set_curve_shift(Fp8Vctl* h, int32_t new_shift_uv, int32_t* readback_uv,
                                  char* err, size_t err_len);
 

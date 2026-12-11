@@ -1,6 +1,6 @@
-# FP8 Engine — User Guide (`v1.0.0-rc.1`)
+# Fabled — User Guide (`v1.0.0-rc.1`)
 
-**FP8 Engine** is a 100% GPU-resident **Pearl (PRL) Certificate v4 / PIP-3 FP8** miner built specifically for **NVIDIA consumer and workstation Blackwell (`sm_120` / `sm_120a`)** GPUs.
+**Fabled** is a 100% GPU-resident **Pearl (PRL) Certificate v4 / PIP-3 FP8** miner built specifically for **NVIDIA consumer and workstation Blackwell (`sm_120` / `sm_120a`)** GPUs.
 
 ---
 
@@ -8,7 +8,7 @@
 
 ### Supported GPUs (Blackwell `sm_120` / `sm_120a` ONLY)
 
-FP8 Engine executes Blackwell's native 5th-generation Tensor Core block-scaled FP8 instruction (`mma.sync.aligned.kind::mxf8f6f4.block_scale.scale_vec::1X.m16n8k32` / `QMMA.SF`) paired with CTA-scoped Tensor Memory Accelerator (TMA) bulk loads (`cp.async.bulk.tensor.2d.shared::cta.global.tile`).
+Fabled executes Blackwell's native 5th-generation Tensor Core block-scaled FP8 instruction (`mma.sync.aligned.kind::mxf8f6f4.block_scale.scale_vec::1X.m16n8k32` / `QMMA.SF`) paired with CTA-scoped Tensor Memory Accelerator (TMA) bulk loads (`cp.async.bulk.tensor.2d.shared::cta.global.tile`).
 
 | GPU Family | Compute Capability | Status | Default SKU Profile (Max / Balanced) | Efficiency Profile (`--preset efficiency`) | XBAR Knee Band (`P3` vs `P1`) |
 |---|---:|---|---|---|---|
@@ -86,7 +86,7 @@ Need a non-interactive config for provisioning scripts?
 
 ## 3. Verified Copy-Paste Pool & Solo Examples
 
-FP8 Engine's full-duplex Stratum v4 actor natively supports TLS (`rustls` + `webpki-roots`), automatic `zstd` (`plain_proof_zst`) / `gzip` (`v2`) / `plain` proof negotiation, `mining.set_target` / `mining.set_difficulty` VarDiff updates, `SO_KEEPALIVE`, stall detection (`--stratum-stall-secs 450`), exponential reconnect backoff, and automatic 10-minute primary-pool recovery.
+Fabled's full-duplex Stratum v4 actor natively supports TLS (`rustls` + `webpki-roots`), automatic `zstd` (`plain_proof_zst`) / `gzip` (`v2`) / `plain` proof negotiation, `mining.set_target` / `mining.set_difficulty` VarDiff updates, `SO_KEEPALIVE`, stall detection (`--stratum-stall-secs 450`), exponential reconnect backoff, and automatic 10-minute primary-pool recovery.
 
 ### Peryn Pool (TLS + Zstd Auto)
 
@@ -143,7 +143,7 @@ fp8-miner -o tcp://127.0.0.1:18332 --preset max --metrics-bind 127.0.0.1:9191
 fp8-miner -o unix:///run/pearl/gateway.sock --preset max
 ```
 
-The same two endpoints also mine on a pool through `pearl-gateway` in **pool mode** (Pearl PR #541): the gateway speaks classic Stratum v1 to the pool, hands the miner the pool's share target and the cert-v4 ancestor headers, proves each share and submits the ZK certificate. FP8 Engine mines to that share target and verifies every proof against it before submitting. Pools that only speak this classic dialect (positional `mining.notify`, ZK-certificate shares) cannot be used with a direct `stratum+tcp://` URL, because the certificate needs the gateway's prover; the miner says so when it sees such a notify.
+The same two endpoints also mine on a pool through `pearl-gateway` in **pool mode** (Pearl PR #541): the gateway speaks classic Stratum v1 to the pool, hands the miner the pool's share target and the cert-v4 ancestor headers, proves each share and submits the ZK certificate. Fabled mines to that share target and verifies every proof against it before submitting. Pools that only speak this classic dialect (positional `mining.notify`, ZK-certificate shares) cannot be used with a direct `stratum+tcp://` URL, because the certificate needs the gateway's prover; the miner says so when it sees such a notify.
 
 Through the gateway, the share counter reads `queued`, not `acc`: the gateway answers once a proof is queued, then proves it and sends it to the pool, and the pool's verdict never comes back to the miner. A `gateway queue full` drop (counted under `drop`) means ZK proving is behind the share rate; raise `POOL_DIFFICULTY`. If the gateway has no job for 3 polls in a row (for example while it reconnects to the pool), the GPUs pause until work returns.
 
@@ -214,7 +214,7 @@ max_temp_c = 84.0          # linear derate starts at max_temp_c - 8 C
 
 ### Linux `systemd` (24/7 Unattended Rigs)
 
-FP8 Engine installs a strict two-tier fault isolation model:
+Fabled installs a strict two-tier fault isolation model:
 - **Tier 1 (recoverable VRAM / transient errors):** drops the arena first (`Option<GpuPipeline>`, never doubling VRAM), backs off `2s -> 4s -> 8s -> 30s`, and steps down geometry through the VRAM fallback ladder on `rc == -3`.
 - **Tier 2 (sticky CUDA `700`/`719`/`46`, `NVML_ERROR_GPU_IS_LOST`, deadlocked heartbeat, or, with autotune on, an SDC canary fault that the closed-loop V/f backoff cannot recover):** drains healthy GPUs cleanly and exits with **`42` (`EX_GPU_FATAL`)**. Without autotune an SDC canary fault is logged and counted, your tune is left as configured, mining continues and the canary is re-run at its normal cadence (bad shares never leave the miner: every hit is CPU-verified before it is submitted).
 
@@ -236,7 +236,7 @@ journalctl -u fp8-miner.service -f
 
 - Ready-to-package HiveOS custom miner scripts live in `hiveos/` (`h-manifest.conf`, `h-config.sh`, `h-run.sh`, `h-stats.sh`; see `hiveos/README.md`).
 - The release binary links `cudart_static` and lazily `dlopen`s `libcuda`, `libnvidia-ml`, and `libcublasLt` (**0** CUDA/cuBLAS shared-library dependencies).
-- Use `CUDA_DEVICE_ORDER=PCI_BUS_ID` in the environment (FP8 Engine also binds NVML strictly by PCI Bus ID internally).
+- Use `CUDA_DEVICE_ORDER=PCI_BUS_ID` in the environment (Fabled also binds NVML strictly by PCI Bus ID internally).
 - Metrics endpoints: JSON at `http://127.0.0.1:9191/metrics` and Prometheus text format at `http://127.0.0.1:9191/metrics/prometheus`. Remember to divide `TFLOP/s` by `2` when reporting Pearl consensus `TH/s`.
 
 ### Windows 11 + WSL2
@@ -724,7 +724,7 @@ Pipes, files, `systemd`/journald and the HiveOS `tee` log capture are not termin
 
 ## 8. Transparent Fixed Dev Fee (`2 %`)
 
-FP8 Engine includes an open-source, auditable **`2 %` fixed dev fee** in public release builds.
+Fabled includes an open-source, auditable **`2 %` fixed dev fee** in public release builds.
 
 ### Transparency & Performance Guarantees
 

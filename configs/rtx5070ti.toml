@@ -21,12 +21,12 @@ lottery_w = 32
 name = "max"
 core_clock_mhz = 2550
 core_offset_mhz = 1000
-mem_clock_mhz = 14001
+mem_clock_mhz = 810
 power_limit_w = 267
 geometry = "efficiency"
 undervolt_mv = 820
-evidence = "internal test notes (10-min -uv soak) + B9 Step 4d (3-min stock soak 2026-12-06)"
-expect = { th_s = 169.1, w = 242.2, uv = true, stock_th_s = 169.9, stock_w = 243.0 }
+evidence = "internal test notes (P3 L2-fit 2048x8960x3072 swz 10 at low mem, +9.7% TH/W) + S4"
+expect = { th_s = 169.3, w = 232.2, uv = true, stock_th_s = 169.9, stock_w = 243.0 }
 
 [[profiles]]
 name = "balanced"

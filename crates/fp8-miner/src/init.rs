@@ -350,6 +350,8 @@ pub fn run_init_wizard(opts: InitOptions) -> Result<()> {
     };
 
     let cfg = MinerConfigFile {
+        operands: None,
+        allow_eco_uv: None,
         miner: MinerSection {
             preset: Some(chosen_preset.as_str().to_string()),
             tile: Some("16x32".to_string()),

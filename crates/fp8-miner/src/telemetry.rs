@@ -84,6 +84,13 @@ pub struct GpuTelemetrySnapshot {
     pub power_save_state: String,
     /// Why power-save is refused, retrying or releasing, when there is a reason to show.
     pub power_save_reason: Option<String>,
+    /// Active operand mode (`"stock"` default, `"eco"` opt-in).
+    pub operands: String,
+    /// Session median SM clock (MHz) over observed positive NVML samples (B14 Step 0).
+    pub median_sm_clock_mhz: Option<f64>,
+    /// Last non-zero burst/kernel TF/s retained across shutdown for Fleet summary peak reporting.
+    #[serde(skip)]
+    pub last_active_burst_tflops: f64,
 }
 
 impl GpuTelemetrySnapshot {
@@ -179,6 +186,7 @@ pub fn stats_view(
 #[derive(Clone)]
 pub struct TelemetryStore {
     inner: Arc<RwLock<Vec<GpuTelemetrySnapshot>>>,
+    sm_clock_history: Arc<RwLock<std::collections::HashMap<i32, Vec<u32>>>>,
     dev_fee: DevFeeAudit,
     started_at: Instant,
 }
@@ -192,6 +200,7 @@ impl TelemetryStore {
     pub fn new_with_dev_fee(initial: Vec<GpuTelemetrySnapshot>, dev_fee: DevFeeAudit) -> Self {
         Self {
             inner: Arc::new(RwLock::new(initial)),
+            sm_clock_history: Arc::new(RwLock::new(std::collections::HashMap::new())),
             dev_fee,
             started_at: Instant::now(),
         }
@@ -202,9 +211,23 @@ impl TelemetryStore {
     }
 
     pub fn update_gpu(&self, device_idx: i32, f: impl FnOnce(&mut GpuTelemetrySnapshot)) {
+        const MAX_SM_CLOCK_SAMPLES: usize = 4096;
         let mut guard = self.inner.write().unwrap();
         if let Some(slot) = guard.iter_mut().find(|g| g.device_idx == device_idx) {
+            let prev_clk = slot.sm_clock_mhz;
             f(slot);
+            if let Some(clk) = slot.sm_clock_mhz.filter(|&c| c > 0)
+                && (prev_clk != Some(clk) || slot.median_sm_clock_mhz.is_none())
+            {
+                let mut hist = self.sm_clock_history.write().unwrap();
+                let buf = hist.entry(device_idx).or_default();
+                if buf.len() >= MAX_SM_CLOCK_SAMPLES {
+                    buf.remove(0);
+                }
+                buf.push(clk);
+                slot.median_sm_clock_mhz =
+                    crate::power_metrics::SmClockStats::from_samples(buf).map(|s| s.median_mhz);
+            }
         }
     }
 
@@ -1284,6 +1307,9 @@ mod tests {
             peak_pct_at_clk: Some(64.4),
             power_save_state: "locked".into(),
             power_save_reason: None,
+            operands: "stock".into(),
+            median_sm_clock_mhz: Some(2850.0),
+            last_active_burst_tflops: 310.5,
         }
     }
 

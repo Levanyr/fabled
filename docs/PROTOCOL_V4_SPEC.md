@@ -1,6 +1,6 @@
 # Pearl Protocol v4 (Certificate v4 / PIP-3 FP8) Ground-Truth Specification
 
-**Pinned Upstream Source:** `pearl-research-labs/pearl`, branch `fp8-scheme`, commit `1dd75a52e0` (`third_party/pearl`).  
+**Pinned Upstream Source:** `pearl-research-labs/pearl`, branch `fp8-scheme`, commit `1406165c` (`third_party/pearl`, Pearl v1.6.2 final FP8 verifier).  
 **Primary Reference Files:**
 - `third_party/pearl/zk-pow/src/v4/api/`: `public_params.rs`, `utils.rs`, `layout.rs`, `prequant.rs`, `noise.rs`, `quantization.rs`, `transcript.rs`, `jackpot_policy.rs`, `verify.rs`, `proof_utils.rs`, `dtype.rs`
 - `third_party/pearl/zk-pow/src/v4/circuit/unpredictability.rs`

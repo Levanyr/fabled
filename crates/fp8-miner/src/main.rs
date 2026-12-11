@@ -120,6 +120,28 @@ impl From<AutotuneObjectiveArg> for autotune::AutotuneObjective {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum OperandsArg {
+    Stock,
+    /// Best measured layout for the die (eco v2 on RTX 5070 Ti / 5060 Ti class, eco v1 on RTX 5090).
+    Eco,
+    /// B13 eco v1 layout.
+    Eco1,
+    /// B15 eco v2 (Cyberminer's clean layout, MIT).
+    Eco2,
+}
+
+impl From<OperandsArg> for fp8_protocol::OperandMode {
+    fn from(v: OperandsArg) -> Self {
+        match v {
+            OperandsArg::Stock => fp8_protocol::OperandMode::Stock,
+            OperandsArg::Eco => fp8_protocol::OperandMode::Eco,
+            OperandsArg::Eco1 => fp8_protocol::OperandMode::Eco1,
+            OperandsArg::Eco2 => fp8_protocol::OperandMode::Eco2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum GpuFaultPolicyArg {
     Isolate,
     ExitFatal,
@@ -306,13 +328,18 @@ struct MineArgs {
     /// the planned voltage writes without writing anything (works unprivileged).
     #[arg(long)]
     core_voltage_dry_run: bool,
+    /// Voltage-offset calculation mode for --core-voltage (`auto` default = `curve` on GB202/GB203
+    /// high-floor dies, `loaded` on GB206 low-floor dies; `loaded` forces deferred loaded-ref on all dies;
+    /// `curve` forces runtime the runtime V/f curve V/F status curve).
+    #[arg(long, value_enum, default_value_t = core_voltage::VoffMode::Auto)]
+    voff_mode: core_voltage::VoffMode,
     /// Tested operating profile name (`max`, `balanced`, `efficiency`, `eco`, or `<name>-uv` for
     /// opt-in undervolt). Resolved per GPU from its own SKU profile table; explicit flags win
     /// field-by-field; refused together with `--autotune` in v1.
     #[arg(long)]
     profile: Option<String>,
     /// Print the resolved per-GPU operating plan (profile, shape, clocks, voltage) and exit
-    /// without touching any GPU hardware or writing any NVML or voltage setting.
+    /// without touching any GPU hardware or writing any NVML/RM setting.
     #[arg(long)]
     print_plan: bool,
     /// Soft-start ramp (seconds) from 25% up to target --gpu-share; 0 disables (default 3).
@@ -405,6 +432,12 @@ struct MineArgs {
     /// Minimum healthy GPUs required before escalating isolated faults to EX_GPU_FATAL (42) (default: ceil(N/2)).
     #[arg(long)]
     min_healthy_gpus: Option<usize>,
+    /// Operand generation mode: `stock` (default) or `eco` (opt-in low-toggle clean operands).
+    #[arg(long, value_enum)]
+    operands: Option<OperandsArg>,
+    /// Explicit OQ-069 ack allowing `--operands eco` combined with `--core-voltage` or `-uv` profiles on GB202 (RTX 5090).
+    #[arg(long)]
+    allow_eco_uv: bool,
 }
 
 #[derive(Subcommand)]
@@ -526,6 +559,11 @@ enum Commands {
         /// Zero-write dry run for --core-voltage (runs structural checks and prints planned writes).
         #[arg(long)]
         core_voltage_dry_run: bool,
+        /// Voltage-offset calculation mode for --core-voltage (`auto` default = `curve` on GB202/GB203
+        /// high-floor dies, `loaded` on GB206 low-floor dies; `loaded` forces deferred loaded-ref on all dies;
+        /// `curve` forces runtime the runtime V/f curve V/F status curve).
+        #[arg(long, value_enum, default_value_t = core_voltage::VoffMode::Auto)]
+        voff_mode: core_voltage::VoffMode,
         /// Tested operating profile name (`max`, `balanced`, `efficiency`, `eco`, or `<name>-uv`).
         /// Explicit flags (`--core-clock`, `--mem-clock`, `--m`, etc.) win field-by-field.
         #[arg(long)]
@@ -533,6 +571,12 @@ enum Commands {
         /// Print the resolved profile/shape/clock/voltage plan and exit without touching any GPU.
         #[arg(long)]
         print_plan: bool,
+        /// Operand generation mode: `stock` (default) or `eco` (opt-in low-toggle clean operands).
+        #[arg(long, value_enum, default_value_t = OperandsArg::Stock)]
+        operands: OperandsArg,
+        /// Explicit OQ-069 ack allowing `--operands eco` combined with `--core-voltage` or `-uv` profiles on GB202 (RTX 5090).
+        #[arg(long)]
+        allow_eco_uv: bool,
     },
     /// Continuous live FP8 benchmark for tuning clocks/undervolts (no pool/wallet required).
     Bench {
@@ -601,6 +645,17 @@ enum Commands {
         /// Zero-write dry run for --core-voltage (runs structural checks and prints planned writes).
         #[arg(long)]
         core_voltage_dry_run: bool,
+        /// Voltage-offset calculation mode for --core-voltage (`auto` default = `curve` on GB202/GB203
+        /// high-floor dies, `loaded` on GB206 low-floor dies; `loaded` forces deferred loaded-ref on all dies;
+        /// `curve` forces runtime the runtime V/f curve V/F status curve).
+        #[arg(long, value_enum, default_value_t = core_voltage::VoffMode::Auto)]
+        voff_mode: core_voltage::VoffMode,
+        /// Operand generation mode: `stock` (default) or `eco` (opt-in low-toggle clean operands).
+        #[arg(long, value_enum, default_value_t = OperandsArg::Stock)]
+        operands: OperandsArg,
+        /// Explicit OQ-069 ack allowing `--operands eco` combined with `--core-voltage` on GB202 (RTX 5090).
+        #[arg(long)]
+        allow_eco_uv: bool,
     },
     /// Run multi-GPU Certificate v4 FP8 miner with telemetry HTTP server and thermal watchdog.
     #[cfg_attr(
@@ -729,6 +784,24 @@ enum CoreVoltageCommands {
         #[arg(long)]
         target_mv: Option<u32>,
     },
+    /// Zero-write runtime V/F status curve dump (driver V/f curve) with optional curve-mode plan.
+    VfStatus {
+        /// CUDA device index to inspect (ignored if --pci is provided).
+        #[arg(long, default_value_t = 0)]
+        device: i32,
+        /// Explicit PCI Bus ID (e.g. 00000000:01:00.0 or 0000:01:00.0).
+        #[arg(long)]
+        pci: Option<String>,
+        /// Optional SM clock lock in MHz to evaluate V_status(lock) and curve shift.
+        #[arg(long)]
+        lock_mhz: Option<u32>,
+        /// Optional target core voltage in mV (650..=900) to compute the curve shift.
+        #[arg(long)]
+        target_mv: Option<u32>,
+        /// Dry-run approximation ONLY (stock curve, no NVML offset applied): look up V_status at lock - N MHz.
+        #[arg(long, allow_hyphen_values = true)]
+        assume_offset_mhz: Option<i32>,
+    },
 }
 
 fn tflops(m: i32, n: i32, k: i32, ms: f64) -> f64 {
@@ -856,6 +929,11 @@ struct BenchPipelineReportPayload {
     power_window: bench_power::PowerWindowSummary,
     pj_per_mac: Option<f64>,
     peak_pct_at_clk: Option<f64>,
+    median_sm_clock_mhz: Option<f64>,
+    tensor_peak_tmacs: Option<f64>,
+    kernel_tmacs: Option<f64>,
+    kernel_peak_pct: Option<f64>,
+    wall_peak_pct: Option<f64>,
 }
 
 fn render_bench_pipeline_report(
@@ -1266,16 +1344,39 @@ fn build_mine_config(
                 ov.core_voltage_mv = Some(mv);
             }
         }
+        if let Some(ov) = per_gpu_overrides.get_mut(dev_idx) {
+            ov.voff_mode = args.voff_mode;
+        }
     }
+    let operand_mode = match args.operands {
+        Some(o) => fp8_protocol::OperandMode::from(o),
+        None => {
+            let raw = toml_miner
+                .and_then(|m| m.operands.as_deref())
+                .or_else(|| unified.as_ref().and_then(|u| u.operands.as_deref()));
+            match raw {
+                Some(s) => s.parse::<fp8_protocol::OperandMode>()?,
+                None => fp8_protocol::OperandMode::Stock,
+            }
+        }
+    };
+    let allow_eco_uv = args.allow_eco_uv
+        || toml_miner
+            .and_then(|m| m.allow_eco_uv)
+            .or_else(|| unified.as_ref().and_then(|u| u.allow_eco_uv))
+            .unwrap_or(false);
+
+    let early_sku_path: Option<PathBuf> = legacy_sku_path.clone().or_else(|| {
+        toml_miner
+            .and_then(|m| m.sku_config.as_deref())
+            .map(|raw_sku| match unified_config_path.as_deref() {
+                Some(cfg_p) => resolve_relative_sku_path(cfg_p, raw_sku),
+                None => raw_sku.to_path_buf(),
+            })
+    });
+    let mut detected_gb202_by_dev: std::collections::HashMap<i32, bool> =
+        std::collections::HashMap::new();
     if let Some(ref prof_name) = effective_profile {
-        let early_sku_path: Option<PathBuf> = legacy_sku_path.clone().or_else(|| {
-            toml_miner.and_then(|m| m.sku_config.as_deref()).map(
-                |raw_sku| match unified_config_path.as_deref() {
-                    Some(cfg_p) => resolve_relative_sku_path(cfg_p, raw_sku),
-                    None => raw_sku.to_path_buf(),
-                },
-            )
-        });
         for (dev_idx, pci) in &selected_pairs {
             let sku = if let Some(ref sku_path) = early_sku_path {
                 SkuProfile::from_toml_file(sku_path)?
@@ -1287,6 +1388,10 @@ fn build_mine_config(
                 })?;
                 worker::resolve_sku_for_device(&info, None)?
             };
+            detected_gb202_by_dev.insert(
+                *dev_idx,
+                core_voltage::is_gb202_die(&sku.name, Some(sku.sm_count as i32)),
+            );
             let user_ov = per_gpu_overrides.get(dev_idx).cloned().unwrap_or_default();
             let resolved = crate::config::resolve_profile_overrides(&sku, prof_name, &user_ov)
                 .map_err(|e| anyhow::anyhow!("GPU [{dev_idx}] (pci={pci}): {e}"))?;
@@ -1300,6 +1405,37 @@ fn build_mine_config(
                 }
             }
             per_gpu_overrides.insert(*dev_idx, resolved.overrides);
+        }
+    }
+    if any_core_voltage && operand_mode.is_eco() {
+        for (dev_idx, pci) in &selected_pairs {
+            if let Some(ov) = per_gpu_overrides.get(dev_idx)
+                && ov.core_voltage_mv.is_some()
+            {
+                let is_gb202 = match detected_gb202_by_dev.get(dev_idx).copied() {
+                    Some(v) => v,
+                    None => {
+                        if let Some(ref sku_path) = early_sku_path {
+                            let sku = SkuProfile::from_toml_file(sku_path)?;
+                            core_voltage::is_gb202_die(&sku.name, Some(sku.sm_count as i32))
+                        } else {
+                            let info = get_device_info(*dev_idx).map_err(|e| {
+                                anyhow::anyhow!(
+                                    "GPU [{dev_idx}] (pci={pci}): failed to query device info for OQ-069 eco+voltage guard: {e:#}"
+                                )
+                            })?;
+                            core_voltage::is_gb202_die(&info.name, Some(info.sm_count))
+                        }
+                    }
+                };
+                core_voltage::validate_gb202_eco_uv_guard(
+                    is_gb202,
+                    operand_mode,
+                    true,
+                    allow_eco_uv,
+                )
+                .map_err(|e| anyhow::anyhow!("GPU [{dev_idx}] (pci={pci}): {e}"))?;
+            }
         }
     }
     core_voltage::validate_toml_opt_in_ack(
@@ -1942,6 +2078,7 @@ fn build_mine_config(
         } else {
             None
         },
+        operand_mode,
     })
 }
 
@@ -2225,8 +2362,11 @@ fn main() -> Result<()> {
             mem_clock,
             core_voltage,
             core_voltage_dry_run,
+            voff_mode,
             profile,
             print_plan,
+            operands,
+            allow_eco_uv,
         } => {
             ensure!(rounds > 0, "--rounds must be > 0");
             let sku = SkuProfile::from_toml_file(&config)?;
@@ -2281,6 +2421,13 @@ fn main() -> Result<()> {
             let eff_swz = swizzle.unwrap_or(base_swz);
             let bps = blocks_per_sm.unwrap_or(sku.blocks_per_sm as i32);
 
+            let operand_mode = fp8_protocol::OperandMode::from(operands);
+            core_voltage::validate_gb202_eco_uv_guard(
+                core_voltage::is_gb202_die(&sku.name, Some(sku.sm_count as i32)),
+                operand_mode,
+                parsed_cv.is_some(),
+                allow_eco_uv,
+            )?;
             if let Some(mv) = parsed_cv {
                 let has_full_lock = eff_core_clock.is_some_and(|c| c > 0) && eff_core_clock_lock;
                 core_voltage::validate_write_policy(
@@ -2340,6 +2487,7 @@ fn main() -> Result<()> {
                     core_offset_mhz: eff_core_offset,
                     mem_clock_mhz: eff_mem_clock,
                     core_voltage_mv: parsed_cv,
+                    voff_mode,
                     profile_geometry: profile_geom.clone(),
                     profile_name: profile.clone(),
                     ..Default::default()
@@ -2385,6 +2533,10 @@ fn main() -> Result<()> {
             };
 
             let mut pipe = GpuPipeline::new(cfg)?;
+            pipe.set_operand_mode(operand_mode, 0xB13E_C000u64 ^ (device as u64))?;
+            if operand_mode.is_eco() && !json {
+                println!("operands: {} (opt-in)", pipe.operand_mode());
+            }
             let _sig_abort_guard = has_clock_opts.then(|| {
                 let handles =
                     std::sync::Arc::new(std::sync::Mutex::new(vec![Some(pipe.abort_handle())]));
@@ -2526,10 +2678,26 @@ fn main() -> Result<()> {
             let peak_pct_at_clk = power_window.avg_sm_clock_mhz.and_then(|c| {
                 power_metrics::compute_fp8_peak_pct_at_clk(dev_info.sm_count, c, total_tflops)
             });
+            let median_sm_clock_mhz = power_window.median_sm_clock_mhz;
+            let tensor_peak_tmacs = median_sm_clock_mhz
+                .and_then(|c| power_metrics::compute_fp8_tensor_peak_tmacs(dev_info.sm_count, c));
+            let kernel_ms = pipe.last_kernel_ms();
+            let kernel_tmacs = (kernel_ms > 0.0 && executed > 0)
+                .then(|| (0.5 * ops_per_round * executed as f64) / (kernel_ms * 1e-3) / 1e12);
+            let kernel_peak_pct = match (median_sm_clock_mhz, kernel_tmacs) {
+                (Some(c), Some(k)) => {
+                    power_metrics::compute_fp8_peak_pct_tmacs(dev_info.sm_count, c, k)
+                }
+                _ => None,
+            };
+            let wall_peak_pct = median_sm_clock_mhz.and_then(|c| {
+                power_metrics::compute_fp8_peak_pct_tmacs(dev_info.sm_count, c, pearl_ths)
+            });
 
             if json {
                 let obj = serde_json::json!({
                     "sku": sku.name,
+                    "sm_count": dev_info.sm_count,
                     "m": eff_m,
                     "n": eff_n,
                     "k": eff_k,
@@ -2540,9 +2708,15 @@ fn main() -> Result<()> {
                     "static_vram_mib": vram_mib,
                     "rounds": executed,
                     "elapsed_ms": elapsed_s * 1000.0,
+                    "kernel_ms": kernel_ms,
                     "ms_per_round": ms_per_round,
                     "effective_tflops": total_tflops,
                     "pearl_ths": pearl_ths,
+                    "kernel_tmacs": kernel_tmacs,
+                    "median_sm_clock_mhz": median_sm_clock_mhz,
+                    "tensor_peak_tmacs": tensor_peak_tmacs,
+                    "kernel_peak_pct": kernel_peak_pct,
+                    "wall_peak_pct": wall_peak_pct,
                     "tiles_per_sec": tiles_per_sec,
                     "tiles_per_round": tiles_per_round,
                     "power_w": power_w,
@@ -2613,6 +2787,19 @@ fn main() -> Result<()> {
                         power_cross_check_line(&power_window)
                     );
                 }
+                if let (Some(med_sm), Some(peak_tmacs)) = (median_sm_clock_mhz, tensor_peak_tmacs) {
+                    let kernel_str = match (kernel_tmacs, kernel_peak_pct) {
+                        (Some(k), Some(p)) => format!("{k:.2} TMAC/s ({p:.2}% peak)"),
+                        _ => "N/A".into(),
+                    };
+                    let wall_str = wall_peak_pct
+                        .map(|p| format!("{pearl_ths:.2} TH/s ({p:.2}% peak)"))
+                        .unwrap_or_else(|| format!("{pearl_ths:.2} TH/s"));
+                    println!(
+                        "Tensor peak ({} SMs x 1024 MAC/clk @ {:.0} MHz med = {:.2} TMAC/s): kernel {} | full-wall {}",
+                        dev_info.sm_count, med_sm, peak_tmacs, kernel_str, wall_str
+                    );
+                }
             }
 
             // R2 W0 0e: write the report before --verify-hit, so a failing verify still leaves it
@@ -2653,6 +2840,11 @@ fn main() -> Result<()> {
                 power_window: power_window.clone(),
                 pj_per_mac,
                 peak_pct_at_clk,
+                median_sm_clock_mhz,
+                tensor_peak_tmacs,
+                kernel_tmacs,
+                kernel_peak_pct,
+                wall_peak_pct,
             };
             if let Some(report_path) = report.as_deref() {
                 write_bench_pipeline_report(report_path, &payload, json)?;
@@ -2746,6 +2938,9 @@ fn main() -> Result<()> {
             mem_clock,
             core_voltage,
             core_voltage_dry_run,
+            voff_mode,
+            operands,
+            allow_eco_uv,
         } => {
             live_bench::run_live_bench(live_bench::LiveBenchConfig {
                 device,
@@ -2772,6 +2967,9 @@ fn main() -> Result<()> {
                 mem_clock_mhz: mem_clock,
                 core_voltage_mv: core_voltage,
                 core_voltage_dry_run,
+                voff_mode,
+                operand_mode: fp8_protocol::OperandMode::from(operands),
+                allow_eco_uv,
             })?;
         }
         Commands::Mine(args) => {
@@ -2947,6 +3145,31 @@ fn main() -> Result<()> {
                     None => None,
                 };
                 core_voltage::run_probe_zero_write(&canonical_pci, parsed_target)?;
+            }
+            CoreVoltageCommands::VfStatus {
+                device,
+                pci,
+                lock_mhz,
+                target_mv,
+                assume_offset_mhz,
+            } => {
+                let canonical_pci = match pci {
+                    Some(p) => normalize_pci_bus_id(&p),
+                    None => {
+                        let info = get_device_info(device)?;
+                        normalize_pci_bus_id(&info.pci_bus_id)
+                    }
+                };
+                let parsed_target = match target_mv {
+                    Some(mv) => core_voltage::validate_core_voltage_mv(mv)?,
+                    None => None,
+                };
+                core_voltage::run_vf_status_zero_write(
+                    &canonical_pci,
+                    lock_mhz,
+                    parsed_target,
+                    assume_offset_mhz,
+                )?;
             }
         },
         Commands::Selftest { device, all } => {
@@ -3701,6 +3924,11 @@ tls_insecure = true
             },
             pj_per_mac: Some(2.158),
             peak_pct_at_clk: Some(42.0),
+            median_sm_clock_mhz: Some(2850.0),
+            tensor_peak_tmacs: Some(496.128),
+            kernel_tmacs: Some(209.5),
+            kernel_peak_pct: Some(42.23),
+            wall_peak_pct: Some(42.03),
         };
         let (digest, md, json) = render_bench_pipeline_report(&payload).unwrap();
         assert_eq!(digest.len(), 64);
@@ -4058,6 +4286,425 @@ tls_insecure = true
             assert_eq!(custom_fee_res.unwrap().dev_fee_pct, 0.5);
             assert!(unsafe_res.unwrap().unsafe_dev_fee_override);
             assert_eq!(toml_res.unwrap().dev_fee_pct, 0.5);
+        }
+    }
+
+    #[test]
+    fn b12b_mine_cli_voff_mode_defaults_to_auto_and_accepts_overrides() {
+        let parse_mine = |argv: &[&str]| -> MineArgs {
+            match Cli::try_parse_from(argv).unwrap().command {
+                Commands::Mine(a) => a,
+                _ => panic!("expected Mine"),
+            }
+        };
+        let detected = vec![(0, "00000000:01:00.0".to_string(), Some(false))];
+        let cfg_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../configs");
+
+        let default_args = parse_mine(&[
+            "fp8-miner",
+            "mine",
+            "--source",
+            "sim",
+            "-c",
+            cfg_dir.join("rtx5090.toml").to_str().unwrap(),
+            "--profile",
+            "balanced-uv",
+            "--core-voltage-dry-run",
+        ]);
+        let cfg_default = build_mine_config(default_args, &detected).unwrap();
+        let ov_default = cfg_default.per_gpu_overrides.get(&0).unwrap();
+        assert_eq!(ov_default.voff_mode, core_voltage::VoffMode::Auto);
+        assert_eq!(ov_default.core_voltage_mv, Some(775));
+
+        let loaded_args = parse_mine(&[
+            "fp8-miner",
+            "mine",
+            "--source",
+            "sim",
+            "-c",
+            cfg_dir.join("rtx5090.toml").to_str().unwrap(),
+            "--profile",
+            "max-uv",
+            "--voff-mode",
+            "loaded",
+            "--core-voltage-dry-run",
+        ]);
+        let cfg_loaded = build_mine_config(loaded_args, &detected).unwrap();
+        let ov_loaded = cfg_loaded.per_gpu_overrides.get(&0).unwrap();
+        assert_eq!(ov_loaded.voff_mode, core_voltage::VoffMode::Loaded);
+        assert_eq!(ov_loaded.core_voltage_mv, Some(770));
+
+        let max60_uv_args = parse_mine(&[
+            "fp8-miner",
+            "mine",
+            "--source",
+            "sim",
+            "-c",
+            cfg_dir.join("rtx5060ti_8gb.toml").to_str().unwrap(),
+            "--profile",
+            "max-uv",
+            "--core-voltage-dry-run",
+        ]);
+        let cfg_60 = build_mine_config(max60_uv_args, &detected).unwrap();
+        let ov_60 = cfg_60.per_gpu_overrides.get(&0).unwrap();
+        assert_eq!(ov_60.core_clock_mhz, Some(2600));
+        assert_eq!(ov_60.core_voltage_mv, Some(900));
+        assert_eq!(ov_60.voff_mode, core_voltage::VoffMode::Auto);
+    }
+
+    #[test]
+    fn b13_operands_defaults_to_stock_and_accepts_cli_and_toml_eco() {
+        let detected = vec![(0, "00000000:01:00.0".to_string(), Some(false))];
+        let parse_mine = |argv: &[&str]| match Cli::try_parse_from(argv).unwrap().command {
+            Commands::Mine(args) => args,
+            _ => panic!("expected Mine"),
+        };
+
+        // Default is always stock.
+        let def_cfg = build_mine_config(
+            parse_mine(&["fp8-miner", "mine", "--source", "sim"]),
+            &detected,
+        )
+        .unwrap();
+        assert_eq!(def_cfg.operand_mode, fp8_protocol::OperandMode::Stock);
+
+        // CLI --operands eco opts in.
+        let eco_cfg = build_mine_config(
+            parse_mine(&["fp8-miner", "mine", "--source", "sim", "--operands", "eco"]),
+            &detected,
+        )
+        .unwrap();
+        assert_eq!(eco_cfg.operand_mode, fp8_protocol::OperandMode::Eco);
+
+        // Config file `operands = "eco"` works both top-level and under [miner], and CLI overrides.
+        let tmp_top = std::env::temp_dir().join("b13_test_operands_top.toml");
+        std::fs::write(&tmp_top, "operands = \"eco\"\n[miner]\nsource = \"sim\"\n").unwrap();
+        let top_cfg = build_mine_config(
+            parse_mine(&["fp8-miner", "mine", "-c", tmp_top.to_str().unwrap()]),
+            &detected,
+        )
+        .unwrap();
+        assert_eq!(top_cfg.operand_mode, fp8_protocol::OperandMode::Eco);
+
+        let cli_stock_override = build_mine_config(
+            parse_mine(&[
+                "fp8-miner",
+                "mine",
+                "-c",
+                tmp_top.to_str().unwrap(),
+                "--operands",
+                "stock",
+            ]),
+            &detected,
+        )
+        .unwrap();
+        assert_eq!(
+            cli_stock_override.operand_mode,
+            fp8_protocol::OperandMode::Stock
+        );
+        let _ = std::fs::remove_file(&tmp_top);
+
+        let tmp_sec = std::env::temp_dir().join("b13_test_operands_sec.toml");
+        std::fs::write(&tmp_sec, "[miner]\nsource = \"sim\"\noperands = \"eco\"\n").unwrap();
+        let sec_cfg = build_mine_config(
+            parse_mine(&["fp8-miner", "mine", "-c", tmp_sec.to_str().unwrap()]),
+            &detected,
+        )
+        .unwrap();
+        assert_eq!(sec_cfg.operand_mode, fp8_protocol::OperandMode::Eco);
+        let _ = std::fs::remove_file(&tmp_sec);
+
+        // bench-pipeline and bench default to stock and accept --operands eco.
+        match Cli::try_parse_from([
+            "fp8-miner",
+            "bench-pipeline",
+            "-c",
+            "configs/rtx5090.toml",
+            "--operands",
+            "eco",
+        ])
+        .unwrap()
+        .command
+        {
+            Commands::BenchPipeline { operands, .. } => assert_eq!(operands, OperandsArg::Eco),
+            _ => panic!("expected BenchPipeline"),
+        }
+        match Cli::try_parse_from(["fp8-miner", "bench", "--operands", "eco"])
+            .unwrap()
+            .command
+        {
+            Commands::Bench { operands, .. } => assert_eq!(operands, OperandsArg::Eco),
+            _ => panic!("expected Bench"),
+        }
+    }
+
+    #[test]
+    fn oq069_gb202_eco_core_voltage_guard_end_to_end() {
+        let detected = vec![(0, "00000000:01:00.0".to_string(), Some(false))];
+        let parse_mine = |argv: &[&str]| match Cli::try_parse_from(argv).unwrap().command {
+            Commands::Mine(args) => args,
+            _ => panic!("expected Mine"),
+        };
+        let cfg_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../configs");
+        let rtx5090 = cfg_dir.join("rtx5090.toml");
+        let rtx5070ti = cfg_dir.join("rtx5070ti.toml");
+        let rtx5060ti = cfg_dir.join("rtx5060ti_16gb.toml");
+        let p5090 = rtx5090.to_str().unwrap();
+        let p5070 = rtx5070ti.to_str().unwrap();
+        let p5060 = rtx5060ti.to_str().unwrap();
+
+        // 1. GB202 eco + --core-voltage -> REFUSED with OQ-069 & stock-voltage note (before any GPU write).
+        let err_cv = format!(
+            "{:#}",
+            build_mine_config(
+                parse_mine(&[
+                    "fp8-miner",
+                    "mine",
+                    "--source",
+                    "sim",
+                    "-c",
+                    p5090,
+                    "--operands",
+                    "eco",
+                    "--core-clock",
+                    "1942",
+                    "--core-clock-lock",
+                    "--core-voltage",
+                    "775",
+                    "--print-plan",
+                ]),
+                &detected,
+            )
+            .unwrap_err()
+        );
+        assert!(err_cv.contains("OQ-069"), "expected OQ-069, got: {err_cv}");
+        assert!(
+            err_cv.contains("stock voltage is allowed"),
+            "expected stock voltage guidance, got: {err_cv}"
+        );
+
+        // 2. GB202 eco + -uv profile (balanced-uv) -> REFUSED with OQ-069.
+        let err_uv = format!(
+            "{:#}",
+            build_mine_config(
+                parse_mine(&[
+                    "fp8-miner",
+                    "mine",
+                    "--source",
+                    "sim",
+                    "-c",
+                    p5090,
+                    "--operands",
+                    "eco",
+                    "--profile",
+                    "balanced-uv",
+                    "--print-plan",
+                ]),
+                &detected,
+            )
+            .unwrap_err()
+        );
+        assert!(err_uv.contains("OQ-069"), "expected OQ-069, got: {err_uv}");
+        assert!(
+            err_uv.contains("stock voltage is allowed"),
+            "expected stock voltage guidance, got: {err_uv}"
+        );
+
+        // 3a. GB202 eco + --core-voltage + --allow-eco-uv -> ALLOWED.
+        let ok_ack_cv = build_mine_config(
+            parse_mine(&[
+                "fp8-miner",
+                "mine",
+                "--source",
+                "sim",
+                "-c",
+                p5090,
+                "--operands",
+                "eco",
+                "--core-clock",
+                "1942",
+                "--core-clock-lock",
+                "--core-voltage",
+                "775",
+                "--allow-eco-uv",
+                "--print-plan",
+            ]),
+            &detected,
+        )
+        .unwrap();
+        assert_eq!(ok_ack_cv.operand_mode, fp8_protocol::OperandMode::Eco);
+        assert_eq!(
+            ok_ack_cv
+                .per_gpu_overrides
+                .get(&0)
+                .and_then(|o| o.core_voltage_mv),
+            Some(775)
+        );
+
+        // 3b. GB202 eco + -uv profile + TOML `allow_eco_uv = true` -> ALLOWED.
+        let tmp_ack = std::env::temp_dir().join("b14a_oq069_allow_eco_uv.toml");
+        std::fs::write(
+            &tmp_ack,
+            format!(
+                "operands = \"eco\"\nallow_eco_uv = true\n[miner]\nsource = \"sim\"\nsku_config = \"{}\"\nprofile = \"balanced-uv\"\ncore_voltage_ack_sticky = true\n",
+                p5090
+            ),
+        )
+        .unwrap();
+        let ok_toml_ack = build_mine_config(
+            parse_mine(&[
+                "fp8-miner",
+                "mine",
+                "-c",
+                tmp_ack.to_str().unwrap(),
+                "--print-plan",
+            ]),
+            &detected,
+        )
+        .unwrap();
+        assert_eq!(ok_toml_ack.operand_mode, fp8_protocol::OperandMode::Eco);
+        assert_eq!(
+            ok_toml_ack
+                .per_gpu_overrides
+                .get(&0)
+                .and_then(|o| o.core_voltage_mv),
+            Some(775)
+        );
+        let _ = std::fs::remove_file(&tmp_ack);
+
+        // 4. GB202 eco at stock voltage (balanced stock profile + no --core-voltage) -> ALLOWED.
+        let ok_stock_v = build_mine_config(
+            parse_mine(&[
+                "fp8-miner",
+                "mine",
+                "--source",
+                "sim",
+                "-c",
+                p5090,
+                "--operands",
+                "eco",
+                "--profile",
+                "balanced",
+                "--print-plan",
+            ]),
+            &detected,
+        )
+        .unwrap();
+        assert_eq!(ok_stock_v.operand_mode, fp8_protocol::OperandMode::Eco);
+        assert_eq!(
+            ok_stock_v
+                .per_gpu_overrides
+                .get(&0)
+                .and_then(|o| o.core_voltage_mv),
+            None
+        );
+
+        // 5a. GB203 (RTX 5070 Ti) eco + --core-voltage -> ALLOWED without ack.
+        let ok_gb203 = build_mine_config(
+            parse_mine(&[
+                "fp8-miner",
+                "mine",
+                "--source",
+                "sim",
+                "-c",
+                p5070,
+                "--operands",
+                "eco",
+                "--profile",
+                "balanced-uv",
+                "--print-plan",
+            ]),
+            &detected,
+        )
+        .unwrap();
+        assert_eq!(ok_gb203.operand_mode, fp8_protocol::OperandMode::Eco);
+        assert_eq!(
+            ok_gb203
+                .per_gpu_overrides
+                .get(&0)
+                .and_then(|o| o.core_voltage_mv),
+            Some(760)
+        );
+
+        // 5b. GB206 (RTX 5060 Ti) eco + --core-voltage -> ALLOWED without ack.
+        let ok_gb206 = build_mine_config(
+            parse_mine(&[
+                "fp8-miner",
+                "mine",
+                "--source",
+                "sim",
+                "-c",
+                p5060,
+                "--operands",
+                "eco",
+                "--core-clock",
+                "1935",
+                "--core-clock-lock",
+                "--core-voltage",
+                "760",
+                "--print-plan",
+            ]),
+            &detected,
+        )
+        .unwrap();
+        assert_eq!(ok_gb206.operand_mode, fp8_protocol::OperandMode::Eco);
+        assert_eq!(
+            ok_gb206
+                .per_gpu_overrides
+                .get(&0)
+                .and_then(|o| o.core_voltage_mv),
+            Some(760)
+        );
+
+        // 6. GB202 stock + --core-voltage / -uv profile -> UNCHANGED (allowed without ack).
+        let ok_stock_uv = build_mine_config(
+            parse_mine(&[
+                "fp8-miner",
+                "mine",
+                "--source",
+                "sim",
+                "-c",
+                p5090,
+                "--operands",
+                "stock",
+                "--profile",
+                "balanced-uv",
+                "--print-plan",
+            ]),
+            &detected,
+        )
+        .unwrap();
+        assert_eq!(ok_stock_uv.operand_mode, fp8_protocol::OperandMode::Stock);
+        assert_eq!(
+            ok_stock_uv
+                .per_gpu_overrides
+                .get(&0)
+                .and_then(|o| o.core_voltage_mv),
+            Some(775)
+        );
+
+        // CLI flag parsing on bench-pipeline and bench.
+        match Cli::try_parse_from([
+            "fp8-miner",
+            "bench-pipeline",
+            "-c",
+            p5090,
+            "--operands",
+            "eco",
+            "--allow-eco-uv",
+        ])
+        .unwrap()
+        .command
+        {
+            Commands::BenchPipeline { allow_eco_uv, .. } => assert!(allow_eco_uv),
+            _ => panic!("expected BenchPipeline"),
+        }
+        match Cli::try_parse_from(["fp8-miner", "bench", "--operands", "eco", "--allow-eco-uv"])
+            .unwrap()
+            .command
+        {
+            Commands::Bench { allow_eco_uv, .. } => assert!(allow_eco_uv),
+            _ => panic!("expected Bench"),
         }
     }
 }

@@ -42,6 +42,11 @@ pub struct OperatingProfile {
     pub name: String,
     /// Written as a full SM clock lock (`core_clock_lock = true` is implied and required).
     pub core_clock_mhz: u32,
+    /// Optional SM clock lock override (MHz) used only by the `<name>-uv` variant
+    /// (e.g. RTX 5060 Ti Capped Max rule: stock `max` is 2900 MHz, `max-uv` is 2600 MHz / 900 mV).
+    /// Falls back to `core_clock_mhz` when omitted.
+    #[serde(default)]
+    pub undervolt_core_clock_mhz: Option<u32>,
     #[serde(default)]
     pub core_offset_mhz: i32,
     /// Memory clock lock in MHz (`0` = leave memory clock unchanged).
@@ -281,6 +286,21 @@ impl SkuProfile {
                 self.name,
                 p.name
             );
+            if let Some(uv_clk) = p.undervolt_core_clock_mhz {
+                ensure!(
+                    uv_clk > 0,
+                    "SKU {} profile '{}' undervolt_core_clock_mhz must be > 0 when set",
+                    self.name,
+                    p.name
+                );
+                ensure!(
+                    p.undervolt_mv.is_some(),
+                    "SKU {} profile '{}' sets undervolt_core_clock_mhz={} without undervolt_mv",
+                    self.name,
+                    p.name,
+                    uv_clk
+                );
+            }
             ensure!(
                 matches!(p.geometry.as_str(), "default" | "efficiency"),
                 "SKU {} profile '{}' has invalid geometry '{}' (expected \"default\" or \"efficiency\")",
@@ -437,42 +457,68 @@ lottery_w = 32
         assert!(load("rtx5080.toml").profiles.is_empty());
         assert!(load("rtx5070.toml").profiles.is_empty());
 
-        // RTX 5090 (3 profiles, no eco, PL unset).
+        // RTX 5090 (4 profiles, PL unset; B12b max-uv 770 / balanced-uv 775 / efficiency-uv 690,
+        // eco-uv 680 at 1200 MHz).
         let p90 = load("rtx5090.toml");
-        assert_eq!(p90.profiles.len(), 3);
+        assert_eq!(p90.profiles.len(), 4);
         let expected_90 = [
             (
                 "max",
                 2340u32,
+                None,
                 1000i32,
                 810u32,
                 None,
                 "efficiency",
-                Some(780u32),
+                Some(770u32),
             ),
-            ("balanced", 1942, 900, 810, None, "efficiency", Some(795)),
-            ("efficiency", 1717, 1000, 810, None, "efficiency", Some(715)),
+            (
+                "balanced",
+                1942,
+                None,
+                900,
+                810,
+                None,
+                "efficiency",
+                Some(775),
+            ),
+            (
+                "efficiency",
+                1717,
+                None,
+                1000,
+                810,
+                None,
+                "efficiency",
+                Some(690),
+            ),
+            ("eco", 1200, None, 800, 810, None, "efficiency", Some(680)),
         ];
-        for (name, clk, off, mem, pl, geom, uv) in expected_90 {
+        for (name, clk, uv_clk, off, mem, pl, geom, uv) in expected_90 {
             let entry = p90.find_profile(name).expect(name);
             assert_eq!(entry.core_clock_mhz, clk, "5090 {name} clock");
+            assert_eq!(
+                entry.undervolt_core_clock_mhz, uv_clk,
+                "5090 {name} uv_clock"
+            );
             assert_eq!(entry.core_offset_mhz, off, "5090 {name} offset");
             assert_eq!(entry.mem_clock_mhz, mem, "5090 {name} mem");
             assert_eq!(entry.power_limit_w, pl, "5090 {name} pl");
             assert_eq!(entry.geometry, geom, "5090 {name} geom");
             assert_eq!(entry.undervolt_mv, uv, "5090 {name} uv");
         }
-        assert!(p90.find_profile("eco").is_none());
+        assert!(p90.find_profile("eco").is_some());
 
-        // RTX 5070 Ti (4 profiles, +1000 offset, efficiency geometry).
+        // RTX 5070 Ti (4 profiles, +1000 offset, efficiency geometry; B12b max/max-uv mem 810).
         let p70 = load("rtx5070ti.toml");
         assert_eq!(p70.profiles.len(), 4);
         let expected_70 = [
             (
                 "max",
                 2550u32,
+                None,
                 1000i32,
-                14001u32,
+                810u32,
                 Some(267u32),
                 "efficiency",
                 Some(820u32),
@@ -480,6 +526,7 @@ lottery_w = 32
             (
                 "balanced",
                 2392,
+                None,
                 1000,
                 7001,
                 Some(250),
@@ -489,17 +536,31 @@ lottery_w = 32
             (
                 "efficiency",
                 2100,
+                None,
                 1000,
                 7001,
                 Some(250),
                 "efficiency",
                 Some(740),
             ),
-            ("eco", 1800, 1000, 7001, Some(250), "efficiency", Some(720)),
+            (
+                "eco",
+                1800,
+                None,
+                1000,
+                7001,
+                Some(250),
+                "efficiency",
+                Some(720),
+            ),
         ];
-        for (name, clk, off, mem, pl, geom, uv) in expected_70 {
+        for (name, clk, uv_clk, off, mem, pl, geom, uv) in expected_70 {
             let entry = p70.find_profile(name).expect(name);
             assert_eq!(entry.core_clock_mhz, clk, "5070ti {name} clock");
+            assert_eq!(
+                entry.undervolt_core_clock_mhz, uv_clk,
+                "5070ti {name} uv_clock"
+            );
             assert_eq!(entry.core_offset_mhz, off, "5070ti {name} offset");
             assert_eq!(entry.mem_clock_mhz, mem, "5070ti {name} mem");
             assert_eq!(entry.power_limit_w, pl, "5070ti {name} pl");
@@ -507,7 +568,7 @@ lottery_w = 32
             assert_eq!(entry.undervolt_mv, uv, "5070ti {name} uv");
         }
 
-        // RTX 5060 Ti 8 GB and 16 GB (same 4 profiles, offset 0, max & eco stock-only).
+        // RTX 5060 Ti 8 GB and 16 GB (B12b: max-uv 2600/900, balanced mem 810, eco-uv 760).
         for file in ["rtx5060ti_8gb.toml", "rtx5060ti_16gb.toml"] {
             let p60 = load(file);
             assert_eq!(p60.profiles.len(), 4, "{file}");
@@ -515,17 +576,19 @@ lottery_w = 32
                 (
                     "max",
                     2900u32,
+                    Some(2600u32),
                     0i32,
                     14001u32,
                     Some(206u32),
                     "efficiency",
-                    None,
+                    Some(900u32),
                 ),
                 (
                     "balanced",
                     2450,
+                    None,
                     0,
-                    14001,
+                    810,
                     Some(206),
                     "efficiency",
                     Some(900u32),
@@ -533,17 +596,22 @@ lottery_w = 32
                 (
                     "efficiency",
                     2300,
+                    None,
                     0,
                     14001,
                     Some(206),
                     "efficiency",
                     Some(840),
                 ),
-                ("eco", 1935, 0, 810, Some(150), "default", None),
+                ("eco", 1935, None, 0, 810, Some(150), "default", Some(760)),
             ];
-            for (name, clk, off, mem, pl, geom, uv) in expected_60 {
+            for (name, clk, uv_clk, off, mem, pl, geom, uv) in expected_60 {
                 let entry = p60.find_profile(name).expect(name);
                 assert_eq!(entry.core_clock_mhz, clk, "{file} {name} clock");
+                assert_eq!(
+                    entry.undervolt_core_clock_mhz, uv_clk,
+                    "{file} {name} uv_clock"
+                );
                 assert_eq!(entry.core_offset_mhz, off, "{file} {name} offset");
                 assert_eq!(entry.mem_clock_mhz, mem, "{file} {name} mem");
                 assert_eq!(entry.power_limit_w, pl, "{file} {name} pl");
@@ -599,5 +667,15 @@ lottery_w = 32
             "{base_60}\n[[profiles]]\nname = \"efficiency\"\ncore_clock_mhz = 2300\ncore_offset_mhz = 0\nundervolt_mv = 840\n"
         );
         assert!(SkuProfile::from_toml_str(&gb206_ok).is_ok());
+
+        // undervolt_core_clock_mhz == 0 or without undervolt_mv -> Err
+        let uv_clk_zero = format!(
+            "{base_60}\n[[profiles]]\nname = \"max\"\ncore_clock_mhz = 2900\nundervolt_core_clock_mhz = 0\nundervolt_mv = 900\n"
+        );
+        let uv_clk_no_uv = format!(
+            "{base_60}\n[[profiles]]\nname = \"max\"\ncore_clock_mhz = 2900\nundervolt_core_clock_mhz = 2600\n"
+        );
+        assert!(SkuProfile::from_toml_str(&uv_clk_zero).is_err());
+        assert!(SkuProfile::from_toml_str(&uv_clk_no_uv).is_err());
     }
 }

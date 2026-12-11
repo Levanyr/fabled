@@ -16,9 +16,9 @@ code before it is sent, so a bad share never leaves the miner.
 
 | GPU | Status | Tested profiles |
 |---|---|---|
-| RTX 5090 | Supported | `max`, `balanced`, `efficiency` (+ `-uv`) |
+| RTX 5090 | Supported | `max`, `balanced`, `efficiency`, `eco` (+ `-uv`) |
 | RTX 5070 Ti | Supported | `max`, `balanced`, `efficiency`, `eco` (+ `-uv`) |
-| RTX 5060 Ti 16 GB / 8 GB | Supported | `max`, `balanced-uv`, `efficiency` (+ `-uv`), `eco` |
+| RTX 5060 Ti 16 GB / 8 GB | Supported | `max`, `balanced`, `efficiency`, `eco` (+ `-uv`) |
 | RTX 5080, RTX 5070 | Supported, stock settings | none yet (mine with your own clocks) |
 | RTX PRO 6000 Blackwell | Should work (same die as the 5090), untested | none |
 | RTX 40 / 30 series, Hopper and older | Not supported | — |
@@ -122,26 +122,29 @@ miner name `fp8-miner`, wallet template `%WAL%.%WORKER_NAME%`. Extra arguments s
 
 ## Performance
 
-Measured in December 2026 on the `v1.0.0-rc.1` release candidate binary: driver `620.70.06`,
-headless, mirrored A/B/B/A runs with every hit verified, NVML average board power, 0 Xid errors.
-Pearl TH/s = GPU FP8 TFLOP/s ÷ 2. Short soaks are under 10 minutes; your silicon and cooling
+Values of the tested profiles in `configs/*.toml`, measured in December 2026 on this code's
+development builds: driver `620.70.06`, headless, every hit verified, NVML average board power,
+0 Xid errors, runs of 1 to 10 minutes. Pearl TH/s = GPU FP8 TFLOP/s ÷ 2. Your silicon and cooling
 will differ, and undervolt results vary from card to card.
 
-| GPU | Profile | Stock: TH/s @ W (TH/W) | `-uv`: TH/s @ W (TH/W) | Soak |
+| GPU | Profile | SM / memory MHz | Stock: TH/s @ W (TH/W) | `-uv`: TH/s @ W (TH/W), voltage |
 |---|---|---|---|---|
-| RTX 5090 | `max` | 377.8 @ 517.8 W (0.730) | 379.8 @ 437.8 W (0.867), 780 mV | `-uv` short |
-| RTX 5090 | `balanced` | 319.2 @ 408.9 W (0.781) | 318.8 @ 368.6 W (0.865), 795 mV | stock 31 min, `-uv` short |
-| RTX 5090 | `efficiency` | 282.5 @ 339.2 W (0.833) | 282.7 @ 266.5 W (1.061), 715 mV | `-uv` short |
-| RTX 5070 Ti | `max` | 169.2 @ 238.6 W (0.709) | 169.3 @ 235.5 W (0.719), 820 mV | `-uv` 10 min |
-| RTX 5070 Ti | `balanced` | 159.7 @ 214.2 W (0.746) | 159.6 @ 188.7 W (0.846), 760 mV | `-uv` 31 min |
-| RTX 5070 Ti | `efficiency` | 139.3 @ 175.6 W (0.793) | 140.8 @ 152.3 W (0.925), 740 mV | `-uv` 10 min |
-| RTX 5070 Ti | `eco` | 120.7 @ 150.9 W (0.800) | 120.8 @ 127.9 W (0.945), 720 mV | `-uv` 10 min |
-| RTX 5060 Ti 8 GB | `max` | 91.5 @ 193.1 W (0.474) | — | stock only |
-| RTX 5060 Ti 8 GB | `balanced-uv` | — | 83.8 @ 128.6 W (0.652), 900 mV | short |
-| RTX 5060 Ti 8 GB | `efficiency` | 78.9 @ 121.5 W (0.649) | 78.8 @ 105.1 W (0.750), 840 mV | `-uv` 31 min |
-| RTX 5060 Ti 8 GB | `eco` | 65.9 @ 82.4 W (0.800) | — | stock, 31 min |
+| RTX 5090 | `max` | 2340 / 810 | 378.4 @ 519.7 W (0.728) | 385.9 @ 425.6 W (0.907), 770 mV |
+| RTX 5090 | `balanced` | 1942 / 810 | 319.6 @ 405.7 W (0.788) | 320.4 @ 346.6 W (0.924), 775 mV |
+| RTX 5090 | `efficiency` | 1717 / 810 | 282.7 @ 336.0 W (0.841) | 283.2 @ 251.5 W (1.126), 690 mV † |
+| RTX 5090 | `eco` | 1200 / 810 | — | 197.8 @ 172.1 W (1.149), 680 mV † |
+| RTX 5070 Ti | `max` | 2550 / 810 | 169.9 @ 243.0 W (0.699) | 169.3 @ 232.2 W (0.729), 820 mV |
+| RTX 5070 Ti | `balanced` | 2392 / 7001 | 159.4 @ 214.7 W (0.743) | 159.8 @ 193.8 W (0.825), 760 mV |
+| RTX 5070 Ti | `efficiency` | 2100 / 7001 | 140.2 @ 180.3 W (0.778) | 140.6 @ 157.2 W (0.894), 740 mV |
+| RTX 5070 Ti | `eco` | 1800 / 7001 | 121.1 @ 153.5 W (0.789) | 120.6 @ 130.9 W (0.921), 720 mV |
+| RTX 5060 Ti | `max` | 2900 / 14001 | 87.8 @ 188.0 W (0.467) | 89.5 @ 140.4 W (0.637), 900 mV at 2600 MHz |
+| RTX 5060 Ti | `balanced` | 2450 / 810 | 83.7 @ 138.1 W (0.606) | 83.5 @ 125.5 W (0.665), 900 mV |
+| RTX 5060 Ti | `efficiency` | 2300 / 14001 | 78.7 @ 122.0 W (0.645) | 78.8 @ 105.6 W (0.746), 840 mV |
+| RTX 5060 Ti | `eco` | 1935 / 810 | 66.0 @ 81.3 W (0.812) | 66.0 @ 67.8 W (0.973), 760 mV |
 
-The RTX 5060 Ti 16 GB uses the same profiles, measured on 8 GB cards.
+† Re-measured on the release build (kernel library from the CUDA 12.9.1 builder with the CUDA 13.4
+sidecar), 11 Dec 2026, 90 s each. The RTX 5060 Ti rows were measured on 8 GB cards; the 16 GB card uses the same profiles.
+`--operands eco` (opt-in) adds a few percent TH/W on the RTX 5070 Ti and 5060 Ti class.
 
 ## Architecture
 
@@ -180,6 +183,15 @@ release builds.
 Third-party notices (Pearl, ISC licence; NVIDIA CUDA runtime, CUDA EULA; Rust crates) are in
 [NOTICE](NOTICE).
 
+## Credits
+
+- [Pearl Research Labs](https://github.com/pearl-research-labs/pearl) for the protocol and its
+  reference implementation, which Fabled verifies every share against.
+- [OPMiner](https://opminer.dev): the experimental undervolt method started from studying their
+  work.
+- [Cyberminer](https://github.com/CyberHighPing/Cyberminer): the eco v2 operand layout
+  (`--operands eco2`), used under the MIT licence (see THIRD_PARTY_NOTICES.md).
+
 ## Contributing and security
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Please report security problems privately as described
@@ -188,8 +200,7 @@ in [SECURITY.md](SECURITY.md).
 ## Roadmap
 
 - Longer (24 h) soaks and more tested profiles for the RTX 5080, RTX 5070 and 5060 Ti 16 GB.
-- Lower-voltage profiles from the development branch (higher TH/W on RTX 5090), after soak
-  testing.
+- More measured profiles per card, and eco operand mode on more cards after soak testing.
 - Pearl mainnet FP8 support as soon as the activation parameters are final.
 - Explore Grok Build / Grok tools for iterative kernel optimization, automated testing and
   documentation.

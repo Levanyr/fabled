@@ -56,6 +56,9 @@ pub struct LiveBenchConfig {
     pub mem_clock_mhz: Option<u32>,
     pub core_voltage_mv: Option<u32>,
     pub core_voltage_dry_run: bool,
+    pub voff_mode: crate::core_voltage::VoffMode,
+    pub operand_mode: fp8_protocol::OperandMode,
+    pub allow_eco_uv: bool,
 }
 
 /// Stock Pearl reference FP8 miner baseline for comparison (`TH/s` and `W`).
@@ -233,6 +236,14 @@ pub fn run_live_bench(cfg: LiveBenchConfig) -> Result<()> {
         Some(mv) => crate::core_voltage::validate_core_voltage_mv(mv)?,
         None => None,
     };
+    let is_gb202 = crate::core_voltage::is_gb202_die(&dev_info.name, Some(dev_info.sm_count))
+        || crate::core_voltage::is_gb202_die(&sku.name, Some(sku.sm_count as i32));
+    crate::core_voltage::validate_gb202_eco_uv_guard(
+        is_gb202,
+        cfg.operand_mode,
+        parsed_cv.is_some(),
+        cfg.allow_eco_uv,
+    )?;
     if let Some(mv) = parsed_cv {
         let has_full_lock = cfg.core_clock_mhz.is_some_and(|c| c > 0) && cfg.core_clock_lock;
         crate::core_voltage::validate_write_policy(
@@ -270,6 +281,7 @@ pub fn run_live_bench(cfg: LiveBenchConfig) -> Result<()> {
             core_offset_mhz: cfg.core_offset_mhz,
             mem_clock_mhz: cfg.mem_clock_mhz.filter(|&m| m > 0),
             core_voltage_mv: parsed_cv,
+            voff_mode: cfg.voff_mode,
             ..Default::default()
         };
         ov_map.insert(cfg.device, ov);
@@ -294,6 +306,10 @@ pub fn run_live_bench(cfg: LiveBenchConfig) -> Result<()> {
     }
 
     let mut pipe = GpuPipeline::new(pipe_cfg)?;
+    pipe.set_operand_mode(cfg.operand_mode, 0xB13E_C000u64 ^ (cfg.device as u64))?;
+    if cfg.operand_mode.is_eco() && !cfg.json {
+        println!("operands: {} (opt-in)", pipe.operand_mode());
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let stop_sig = Arc::clone(&stop);
     let abort_handle = pipe.abort_handle();
@@ -403,6 +419,8 @@ pub fn run_live_bench(cfg: LiveBenchConfig) -> Result<()> {
     let mut rounds_per_tick = adaptive_rounds_for_interval(warm_ms_per_round, cfg.interval_secs);
     let mut total_rounds: u64 = 0;
     let mut total_exec_secs: f64 = 0.0;
+    let mut total_kernel_secs: f64 = 0.0;
+    let mut sm_clock_samples: Vec<u32> = Vec::new();
     let mut last_rendered_lines: usize = 0;
 
     while !stop.load(Ordering::Relaxed) {
@@ -415,12 +433,16 @@ pub fn run_live_bench(cfg: LiveBenchConfig) -> Result<()> {
         let t0 = Instant::now();
         let executed = pipe.run_rounds(nonce, rounds_per_tick, false)?;
         let dt = t0.elapsed().as_secs_f64();
+        let kernel_ms = pipe.last_kernel_ms();
         if executed == 0 || dt <= 0.0 {
             break;
         }
         nonce = nonce.wrapping_add(u64::from(executed));
         total_rounds += u64::from(executed);
         total_exec_secs += dt;
+        if kernel_ms > 0.0 {
+            total_kernel_secs += kernel_ms * 1e-3;
+        }
 
         let ms_per_round = (dt * 1000.0) / f64::from(executed);
         rounds_per_tick = adaptive_rounds_for_interval(ms_per_round, cfg.interval_secs);
@@ -466,6 +488,9 @@ pub fn run_live_bench(cfg: LiveBenchConfig) -> Result<()> {
             (None, None, None, None, None)
         };
 
+        if let Some(c) = sm_clk.filter(|&c| c > 0) {
+            sm_clock_samples.push(c);
+        }
         let ghw = power_w.and_then(|w| (w > 0.0).then_some((tick_ths * 1000.0) / w));
         let peak_pct = sm_clk.and_then(|c| {
             power_metrics::compute_fp8_peak_pct_at_clk(dev_info.sm_count, f64::from(c), tick_tflops)
@@ -588,13 +613,35 @@ pub fn run_live_bench(cfg: LiveBenchConfig) -> Result<()> {
 
     if !cfg.json && total_rounds > 0 && total_exec_secs > 0.0 {
         let avg_tflops = (ops_per_round * total_rounds as f64) / total_exec_secs / 1e12;
+        let full_wall_ths = avg_tflops * 0.5;
         println!(
             "Live bench stopped after {} rounds ({:.1}s) | session avg: {:.2} Pearl TH/s ({:.2} TF/s)",
-            total_rounds,
-            total_exec_secs,
-            avg_tflops * 0.5,
-            avg_tflops
+            total_rounds, total_exec_secs, full_wall_ths, avg_tflops
         );
+        if let Some(med_sm) =
+            power_metrics::SmClockStats::from_samples(&sm_clock_samples).map(|s| s.median_mhz)
+            && let Some(peak_tmacs) =
+                power_metrics::compute_fp8_tensor_peak_tmacs(dev_info.sm_count, med_sm)
+        {
+            let kernel_tmacs = (total_kernel_secs > 0.0)
+                .then(|| (0.5 * ops_per_round * total_rounds as f64) / total_kernel_secs / 1e12);
+            let kernel_pct = kernel_tmacs.and_then(|k| {
+                power_metrics::compute_fp8_peak_pct_tmacs(dev_info.sm_count, med_sm, k)
+            });
+            let wall_pct =
+                power_metrics::compute_fp8_peak_pct_tmacs(dev_info.sm_count, med_sm, full_wall_ths);
+            let kernel_str = match (kernel_tmacs, kernel_pct) {
+                (Some(k), Some(p)) => format!("{k:.2} TMAC/s ({p:.2}% peak)"),
+                _ => "N/A".into(),
+            };
+            let wall_str = wall_pct
+                .map(|p| format!("{full_wall_ths:.2} TH/s ({p:.2}% peak)"))
+                .unwrap_or_else(|| format!("{full_wall_ths:.2} TH/s"));
+            println!(
+                "Tensor peak ({} SMs x 1024 MAC/clk @ {:.0} MHz med = {:.2} TMAC/s): kernel {} | full-wall {}",
+                dev_info.sm_count, med_sm, peak_tmacs, kernel_str, wall_str
+            );
+        }
     }
     clock_guard.zero_offset_before_drain(cfg.device);
     drop(pipe);

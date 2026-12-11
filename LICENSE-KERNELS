@@ -1,49 +1,26 @@
 FABLED KERNEL LIBRARY - BINARY LICENCE
-DRAFT FOR REVIEW - NOT LEGAL ADVICE - NOT YET IN FORCE
 
-Copyright (c) 2026 The Fabled contributors. All rights reserved.
+Copyright (c) 2026 Levanyr. All rights reserved.
 
 This licence covers the prebuilt kernel library distributed with Fabled releases
-("the Library"): libfabled_kernels.a and any GPU code, cubins and host objects inside it.
-It does not cover the Rust source code in this repository, which is licensed under
-"MIT OR Apache-2.0" (see LICENSE-MIT and LICENSE-APACHE), nor fabled_kernels.h, which is
-licensed under the same terms as that source code. Third-party components bundled in the
-Library keep their own licences (see NOTICE).
+("the Library"): libfabled_kernels.a and the GPU code and host objects inside it.
+It does not cover the Rust source code in this repository or fabled_kernels.h, which are
+licensed under "MIT OR Apache-2.0" (see LICENSE-MIT and LICENSE-APACHE). Third-party
+components bundled in the Library keep their own licences (see NOTICE).
 
-1. Grant. You may download, install and use the Library, unmodified, to build and run
-   Fabled and works derived from the Fabled source code, for any purpose, including
-   commercial mining.
+1. Use. You may use the Library, free of charge and for any purpose, including commercial
+   mining, to build and run Fabled and works derived from the Fabled source code.
 
-2. Redistribution. You may redistribute the Library only in unmodified form, together with
-   this licence and the NOTICE file, either as the original release archive or linked into
-   a binary built from the Fabled source code or a derivative of it.
+2. Redistribution. You may redistribute the Library in unmodified form, on its own or linked
+   into a binary built from the Fabled source code or a derivative of it, provided this
+   licence and the NOTICE file accompany it.
 
-3. Restrictions. You may not:
-   a. reverse engineer, decompile or disassemble the Library, or extract its GPU code, except
-      to the extent applicable law expressly permits this despite this restriction;
-   b. modify the Library, or distribute modified copies of it;
-   c. remove or bypass the developer fee of binaries built with the Library, or distribute
-      binaries in which it has been removed or bypassed, except builds the copyright holders
-      authorise in writing;
-   d. use the Library to build a product that competes with Fabled as a standalone miner
-      without the copyright holders' written permission. [REVIEW: keep, narrow or drop]
+3. No source. This licence does not grant access to the Library's source code.
 
 4. No warranty. THE LIBRARY IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
    IMPLIED, INCLUDING BUT NOT LIMITED TO MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE
-   AND NON-INFRINGEMENT. Mining, overclocking and undervolting can damage hardware and
-   lose income; you use the Library at your own risk.
+   AND NON-INFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM,
+   DAMAGES OR OTHER LIABILITY, INCLUDING DAMAGE TO HARDWARE OR LOST REWARDS, ARISING FROM OR
+   IN CONNECTION WITH THE LIBRARY OR ITS USE.
 
-5. Limitation of liability. IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY
-   CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM OR IN CONNECTION WITH THE LIBRARY OR ITS
-   USE, INCLUDING DAMAGE TO HARDWARE, LOST REWARDS OR LOST PROFITS.
-
-6. Termination. This licence ends automatically if you breach it. On termination you must
-   stop using and distributing the Library.
-
-7. Governing law. [REVIEW: choose jurisdiction]
-
-Review notes (remove before publishing):
-- Owner name for the copyright lines ("The Fabled contributors" is a placeholder).
-- Whether clause 3.d is wanted at all; it limits adoption.
-- Whether clause 3.c should name the fixed 2 % fee explicitly.
-- Jurisdiction and whether a lawyer should review the text.
+5. Governing law. This licence is governed by the laws of the Netherlands.

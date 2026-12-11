@@ -2,7 +2,7 @@
 //!
 //! Policy lives here; the hardware access lives in the closed Fabled kernel library
 //! (`fp8_vctl_*` in `fabled_kernels.h`), which reads and writes the GPU's rail floor limit, rail
-//! cap limit and V/f curve shift through the NVIDIA driver:
+//! cap limit and V/f curve shift, and reads the runtime V/f curve, through the NVIDIA driver:
 //! - Strictly opt-in; v1 refuses `--core-voltage` together with `--autotune`.
 //! - Root only (`geteuid() == 0`) for writes; strict driver allowlist (`["620.70.06"]`), fail-closed,
 //!   no `--force` bypass.
@@ -36,6 +36,269 @@ WARNING: --core-voltage uses undocumented NVIDIA driver controls.\n\
 Treat voltage changes as STICKY UNTIL REBOOT if the process is killed abnormally.\n\
 Fabled will attempt to restore the rail floor, rail cap and V/f curve shift on clean exit\n\
 and via `fp8-miner restore-state`.";
+
+/// Number of GPC points in the runtime V/f curve read by the voltage backend.
+pub const VF_POINTS_GPC_COUNT: usize = 127;
+/// Plausible runtime V/f point voltages (after a negative curve shift of up to 150 mV).
+const VF_VOLT_MIN_UV: u32 = 250_000;
+const VF_VOLT_MAX_UV: u32 = 1_400_000;
+
+/// Voltage-offset calculation mode for `--core-voltage`.
+///
+/// - `Auto` (default, B12b): selects `Curve` on high-floor dies (GB202/GB203, stock rail floor >= 800 mV)
+///   and `Loaded` on low-floor dies (GB206, stock rail floor < 800 mV).
+/// - `Loaded` (override on all dies, B11 OQ-061 path): 15 s warm-up + 5 s 5 Hz loaded rail sample.
+/// - `Curve` (explicit): reads the runtime V/f curve after NVML offset +
+///   SM lock are applied, computes the V/F shift directly, and verifies post-apply readback
+///   `F(at voltage cap) >= lock` (reverts and refuses on mismatch; refused on low-floor dies).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum VoffMode {
+    #[default]
+    Auto,
+    Loaded,
+    Curve,
+}
+
+impl std::fmt::Display for VoffMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Auto => f.write_str("auto"),
+            Self::Loaded => f.write_str("loaded"),
+            Self::Curve => f.write_str("curve"),
+        }
+    }
+}
+
+/// Concrete voltage-offset calculation path selected for a GPU after inspecting its stock rail floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectiveVoffMode {
+    Loaded,
+    Curve,
+}
+
+impl std::fmt::Display for EffectiveVoffMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Loaded => f.write_str("loaded"),
+            Self::Curve => f.write_str("curve"),
+        }
+    }
+}
+
+/// Resolves `--voff-mode` for a die given its `is_low_floor` classification (stock rail floor < 800 mV):
+/// - `Auto`: `Curve` on high-floor dies (GB202/GB203), `Loaded` on low-floor dies (GB206).
+/// - `Loaded`: `Loaded` override on all dies.
+/// - `Curve`: `Curve` on high-floor dies; refused (`Err`) on low-floor dies.
+pub fn resolve_voff_mode_for_die(
+    requested: VoffMode,
+    is_low_floor: bool,
+) -> Result<EffectiveVoffMode> {
+    match (requested, is_low_floor) {
+        (VoffMode::Auto, false) | (VoffMode::Curve, false) => Ok(EffectiveVoffMode::Curve),
+        (VoffMode::Auto, true) | (VoffMode::Loaded, _) => Ok(EffectiveVoffMode::Loaded),
+        (VoffMode::Curve, true) => bail!(
+            "REFUSED: --voff-mode=curve is not supported on low-floor dies (stock rail floor < 800.0 mV); use --voff-mode=loaded or default auto"
+        ),
+    }
+}
+
+/// Resolves `--voff-mode` directly from a live [`CoreVoltageProbe`] (uses [`is_low_floor_die`]).
+pub fn resolve_voff_mode(
+    requested: VoffMode,
+    probe: &CoreVoltageProbe,
+) -> Result<EffectiveVoffMode> {
+    let is_low = is_low_floor_die(probe);
+    resolve_voff_mode_for_die(requested, is_low).map_err(|_| {
+        anyhow::anyhow!(
+            "REFUSED: --voff-mode=curve is not supported on low-floor dies ({}, pci={}, stock rail floor {:.1} mV < 800.0 mV); use --voff-mode=loaded",
+            probe.gpu_name,
+            probe.pci_bus_id,
+            stock_floor_uv(probe) as f64 / 1000.0
+        )
+    })
+}
+
+/// Base voltage-margin added to `V_status(lock) - target` in `--voff-mode=curve` (25 mV).
+pub const CURVE_BASE_MARGIN_UV: u32 = 25_000;
+/// Die temperature threshold (°C) below which cold thermal margin is added in curve mode.
+pub const CURVE_COLD_TEMP_THRESHOLD_C: u32 = 45;
+/// Extra voltage margin added when die temperature is below 45 °C (or unreadable): 12.5 mV (2 x 6.25 mV).
+pub const CURVE_COLD_EXTRA_MARGIN_UV: u32 = 12_500;
+/// NVIDIA VREG / V/F voltage grid quantization step (6.25 mV = 6,250 uV).
+pub const CURVE_VREG_STEP_UV: u32 = 6_250;
+/// Maximum allowed curve-mode shift magnitude (150 mV = 150,000 uV).
+pub const CURVE_MAX_SHIFT_UV: u32 = 150_000;
+
+/// Rounds `uv` up to the next multiple of `6_250 uV` (6.25 mV).
+pub fn ceil_to_6250_uv(uv: u32) -> u32 {
+    uv.div_ceil(CURVE_VREG_STEP_UV)
+        .saturating_mul(CURVE_VREG_STEP_UV)
+}
+
+/// One decoded voltage-indexed GPC point from the runtime V/f curve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VfStatusPoint {
+    pub index: u32,
+    pub eff_uv: u32,
+    pub eff_mhz: u32,
+    pub src_uv: u32,
+    pub base_mhz_q16: u32,
+    pub off_khz: i32,
+    pub off_uv: i32,
+}
+
+/// Validated runtime V/F status snapshot from the driver (GPC bank `0..127`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VfStatusCurve {
+    pub info_hdr: u32,
+    pub active_points: u32,
+    pub max_idx: u32,
+    pub gpc_points: Vec<VfStatusPoint>,
+}
+
+impl VfStatusCurve {
+    /// Returns `V_status(lock_mhz)` in uV: the lowest runtime GPC point voltage whose
+    /// `eff_mhz >= lock_mhz`. Fails closed if the curve is empty or `lock_mhz` is out of range.
+    pub fn voltage_for_clock_uv(&self, lock_mhz: u32) -> Result<u32> {
+        ensure!(lock_mhz > 0, "invalid lock_mhz=0 for V/F status lookup");
+        ensure!(
+            self.gpc_points.len() == VF_POINTS_GPC_COUNT,
+            "VF status curve point count {} != {}",
+            self.gpc_points.len(),
+            VF_POINTS_GPC_COUNT
+        );
+        let Some(pt) = self.gpc_points.iter().find(|p| p.eff_mhz >= lock_mhz) else {
+            let max_f = self.gpc_points.iter().map(|p| p.eff_mhz).max().unwrap_or(0);
+            bail!(
+                "lock clock {lock_mhz} MHz exceeds max runtime V/F status curve frequency ({max_f} MHz)"
+            );
+        };
+        ensure!(
+            (VF_VOLT_MIN_UV..=VF_VOLT_MAX_UV).contains(&pt.eff_uv),
+            "V_status({lock_mhz} MHz)={} uV out of bounds [{VF_VOLT_MIN_UV}, {VF_VOLT_MAX_UV}]",
+            pt.eff_uv
+        );
+        Ok(pt.eff_uv)
+    }
+
+    /// Returns `F(at voltage cap)` in MHz: the highest runtime GPC `eff_mhz` among all points
+    /// with `eff_uv <= cap_uv`. Used for post-apply readback verification.
+    pub fn max_clock_at_voltage_cap_mhz(&self, cap_uv: u32) -> Result<u32> {
+        ensure!(
+            self.gpc_points.len() == VF_POINTS_GPC_COUNT,
+            "VF status curve point count {} != {}",
+            self.gpc_points.len(),
+            VF_POINTS_GPC_COUNT
+        );
+        self.gpc_points
+            .iter()
+            .filter(|p| p.eff_uv <= cap_uv)
+            .map(|p| p.eff_mhz)
+            .max()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "no GPC V/F status point with eff_uv <= {cap_uv} uV (min_uv={:?})",
+                    self.gpc_points.first().map(|p| p.eff_uv)
+                )
+            })
+    }
+}
+
+/// Computed curve-mode shift plan from the runtime V/f curve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CurveShiftPlan {
+    pub lock_mhz: u32,
+    pub target_mv: u32,
+    pub v_status_uv: u32,
+    pub temp_c: Option<u32>,
+    pub cold_margin_uv: u32,
+    pub raw_needed_uv: u32,
+    pub uncapped_shift_uv: i32,
+    pub shift_uv: i32,
+    pub capped: bool,
+}
+
+/// Computes the `--voff-mode=curve` V/f curve shift directly from the runtime V/F status curve
+/// (which already includes any applied NVML offset and temperature).
+///
+/// Formula: `shift = -min(150_000, ceil_to_6250uV(max(0, V_status(lock) - target + 25 mV + cold_margin)))`
+/// where `cold_margin = 12_500 uV` when `temp_c` is `< 45 C` (or unreadable), else `0`.
+pub fn compute_curve_voff_plan(
+    curve: &VfStatusCurve,
+    lock_mhz: u32,
+    target_mv: u32,
+    temp_c: Option<u32>,
+) -> Result<CurveShiftPlan> {
+    validate_core_voltage_mv(target_mv)?.ok_or_else(|| {
+        anyhow::anyhow!("target_mv must be in {MIN_CORE_VOLTAGE_MV}..={MAX_CORE_VOLTAGE_MV}")
+    })?;
+    let v_status_uv = curve.voltage_for_clock_uv(lock_mhz)?;
+    let target_uv = target_mv.saturating_mul(1000);
+    let cold_margin_uv = match temp_c {
+        Some(t) if t >= CURVE_COLD_TEMP_THRESHOLD_C => 0,
+        _ => CURVE_COLD_EXTRA_MARGIN_UV,
+    };
+    let margin_uv = CURVE_BASE_MARGIN_UV.saturating_add(cold_margin_uv);
+    let raw_needed_uv = v_status_uv
+        .saturating_add(margin_uv)
+        .saturating_sub(target_uv);
+    let rounded_uv = ceil_to_6250_uv(raw_needed_uv);
+    let capped = rounded_uv > CURVE_MAX_SHIFT_UV;
+    let clamped_uv = rounded_uv.min(CURVE_MAX_SHIFT_UV);
+    Ok(CurveShiftPlan {
+        lock_mhz,
+        target_mv,
+        v_status_uv,
+        temp_c,
+        cold_margin_uv,
+        raw_needed_uv,
+        uncapped_shift_uv: -(rounded_uv as i32),
+        shift_uv: -(clamped_uv as i32),
+        capped,
+    })
+}
+
+/// Refuses `--voff-mode=curve` on low-floor dies (stock rail floor < 800 mV, e.g. GB206).
+pub fn validate_curve_mode_die(probe: &CoreVoltageProbe) -> Result<()> {
+    let floor_uv = stock_floor_uv(probe);
+    ensure!(
+        floor_uv >= OFFSET_SAFE_STOCK_FLOOR_UV,
+        "REFUSED: --voff-mode=curve is not supported on low-floor dies ({}, pci={}, stock rail floor {:.1} mV < 800.0 mV); use --voff-mode=loaded",
+        probe.gpu_name,
+        probe.pci_bus_id,
+        floor_uv as f64 / 1000.0
+    );
+    Ok(())
+}
+
+/// Returns `true` for GB202 / RTX 5090 dies (by SKU/GPU name or SM count >= 128).
+pub fn is_gb202_die(name: &str, sm_count: Option<i32>) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("gb202") || lower.contains("5090") || sm_count.is_some_and(|s| s >= 128)
+}
+
+/// OQ-069 guard: on GB202 (RTX 5090), refuse `--operands eco` combined with any path that writes
+/// a core voltage offset (`--core-voltage` or any `-uv` profile) unless explicitly acknowledged
+/// with `--allow-eco-uv` (or `allow_eco_uv = true` in config).
+///
+/// `--operands eco` at stock voltage stays allowed on GB202, and other dies (GB203, GB206) are
+/// unchanged.
+pub fn validate_gb202_eco_uv_guard(
+    is_gb202: bool,
+    operand_mode: fp8_protocol::OperandMode,
+    has_core_voltage_write: bool,
+    allow_eco_uv: bool,
+) -> Result<()> {
+    if is_gb202 && operand_mode.is_eco() && has_core_voltage_write && !allow_eco_uv {
+        bail!(
+            "REFUSED (OQ-069): combining `--operands eco` with `--core-voltage` or a `-uv` profile \
+             is blocked on GB202 (RTX 5090) due to hard-reboot sensitivity under undervolted eco \
+             loads. `--operands eco` at stock voltage is allowed. Pass `--allow-eco-uv` (or set \
+             `allow_eco_uv = true` in config) only if you explicitly accept the OQ-069 risk."
+        );
+    }
+    Ok(())
+}
 
 /// Lowest and highest sane effective rail limit (uV) read back from the driver.
 const LIMIT_EFF_MIN_UV: u32 = 600_000;
@@ -818,6 +1081,9 @@ pub trait CoreVoltageBackend {
     fn set_limit_off_uv(&mut self, which: VoltLimit, new_off_uv: i32) -> Result<RailLimitRecord>;
     /// Writes the V/f curve shift and returns the value read back after the write.
     fn set_curve_shift_uv(&mut self, new_shift_uv: i32) -> Result<i32>;
+    /// Reads the runtime V/f curve (zero writes).
+    fn read_vf_status(&mut self) -> Result<VfStatusCurve>;
+    fn read_temp_c(&mut self) -> Option<u32>;
 }
 
 struct AuditWriteRecord<'a> {
@@ -982,6 +1248,188 @@ where
     }
 
     Ok(preimage)
+}
+
+/// Executes the full design §2.2 apply sequence on `backend` using `--voff-mode=curve`:
+/// 1. Probe + driver allowlist + refuse low-floor dies (stock rail floor < 800 mV) + refuse non-zero pre-existing curve shift.
+/// 2. Log die temperature and read the runtime V/f curve. Any failure
+///    or out-of-range clock fails closed with ZERO writes.
+/// 3. Compute `shift = -min(150 mV, ceil_to_6250uV(max(0, V_status(lock) - target + 25 mV + cold_margin)))`.
+/// 4. Persist `RestoreJournal` BEFORE the first write, then apply A (floor) -> B (curve shift) -> C (cap).
+/// 5. Read back the runtime V/f curve; if `F(at voltage cap) < lock` (or readback
+///    fails), immediately run `restore_with_backend` and return `Err`.
+pub fn apply_curve_with_backend<B, F>(
+    backend: &mut B,
+    target_mv: u32,
+    lock_mhz: u32,
+    mut persist_journal: F,
+) -> Result<(CoreVoltagePreimage, CurveShiftPlan, u32)>
+where
+    B: CoreVoltageBackend,
+    F: FnMut(&CoreVoltagePreimage) -> Result<()>,
+{
+    validate_core_voltage_mv(target_mv)?.ok_or_else(|| {
+        anyhow::anyhow!("target_mv must be in {MIN_CORE_VOLTAGE_MV}..={MAX_CORE_VOLTAGE_MV}")
+    })?;
+    let probe = backend.probe()?;
+    validate_driver_allowlist(&probe.driver_version)?;
+    validate_curve_mode_die(&probe)?;
+    ensure!(
+        probe.curve_shift_uv == 0,
+        "REFUSED: --voff-mode=curve requires clean stock V/f curve shift == 0 uV before apply (got {} uV on pci={})",
+        probe.curve_shift_uv,
+        probe.pci_bus_id
+    );
+
+    let temp_c = backend.read_temp_c();
+    let vf_before = backend.read_vf_status().context(
+        "curve-mode V/F status read (runtime V/f curve) failed — refusing undervolt (fail closed)",
+    )?;
+    let curve_plan = compute_curve_voff_plan(&vf_before, lock_mhz, target_mv, temp_c)
+        .context("curve-mode V/F shift calculation failed — refusing undervolt (fail closed)")?;
+
+    let target_uv = target_mv.saturating_mul(1000);
+    let step_a = if probe.floor_limit.eff_uv != target_uv {
+        Some(probe.floor_limit.off_uv + (target_uv as i32 - probe.floor_limit.eff_uv as i32))
+    } else {
+        None
+    };
+    let step_c = probe.cap_limit.off_uv + (target_uv as i32 - probe.cap_limit.eff_uv as i32);
+    let plan = PlannedVoltageWrites {
+        target_mv,
+        target_uv,
+        step_a_floor_new_off_uv: step_a,
+        step_b_curve_shift_uv: curve_plan.shift_uv,
+        step_c_cap_new_off_uv: step_c,
+    };
+    let preimage = CoreVoltagePreimage::from_probe(&probe);
+
+    eprintln!(
+        "[core-voltage][pci={}] curve-mode plan: temp={} C, lock={} MHz, V_status={:.1} mV, target={} mV, margin={:.1} mV (cold={:.1} mV), shift={} uV ({:.2} mV, capped={}) | writes: floor_off={:?} uV, shift={} uV, cap_off={} uV",
+        probe.pci_bus_id,
+        temp_c.map_or_else(|| "N/A".to_string(), |t| t.to_string()),
+        lock_mhz,
+        f64::from(curve_plan.v_status_uv) / 1000.0,
+        target_mv,
+        f64::from(CURVE_BASE_MARGIN_UV + curve_plan.cold_margin_uv) / 1000.0,
+        f64::from(curve_plan.cold_margin_uv) / 1000.0,
+        curve_plan.shift_uv,
+        f64::from(curve_plan.shift_uv) / 1000.0,
+        curve_plan.capped,
+        plan.step_a_floor_new_off_uv,
+        plan.step_b_curve_shift_uv,
+        plan.step_c_cap_new_off_uv,
+    );
+
+    persist_journal(&preimage)
+        .context("failed to persist RestoreJournal before the voltage write")?;
+
+    eprintln!("{STICKY_WARNING_BANNER}");
+
+    let mut step_a_written = false;
+    let mut step_b_written = false;
+    let mut step_c_written = false;
+
+    let apply_res: Result<u32> = (|| {
+        if let Some(new_off_8e) = plan.step_a_floor_new_off_uv {
+            let rb = backend
+                .set_limit_off_uv(VoltLimit::Floor, new_off_8e)
+                .context("Step A: rail floor write failed")?;
+            step_a_written = true;
+            log_audit_write(&AuditWriteRecord {
+                pci_bus_id: &probe.pci_bus_id,
+                driver: &probe.driver_version,
+                record: "rail_floor",
+                pre_eff_uv: Some(probe.floor_limit.eff_uv),
+                pre_off_uv: probe.floor_limit.off_uv,
+                written_off_uv: new_off_8e,
+                post_eff_uv: Some(rb.eff_uv),
+                post_off_uv: rb.off_uv,
+            });
+            ensure!(
+                rb.eff_uv == plan.target_uv,
+                "Step A readback mismatch on the rail floor: expected eff_uV={} got {} (VFE writes are forbidden in v1; restoring)",
+                plan.target_uv,
+                rb.eff_uv
+            );
+        }
+
+        let rb_voff = backend
+            .set_curve_shift_uv(plan.step_b_curve_shift_uv)
+            .context("Step B: V/f curve shift write failed")?;
+        step_b_written = true;
+        log_audit_write(&AuditWriteRecord {
+            pci_bus_id: &probe.pci_bus_id,
+            driver: &probe.driver_version,
+            record: "curve_shift",
+            pre_eff_uv: None,
+            pre_off_uv: probe.curve_shift_uv,
+            written_off_uv: plan.step_b_curve_shift_uv,
+            post_eff_uv: None,
+            post_off_uv: rb_voff,
+        });
+        ensure!(
+            rb_voff == plan.step_b_curve_shift_uv,
+            "Step B readback mismatch on the V/f curve shift: expected {} uV got {} uV",
+            plan.step_b_curve_shift_uv,
+            rb_voff
+        );
+
+        let rb42 = backend
+            .set_limit_off_uv(VoltLimit::Cap, plan.step_c_cap_new_off_uv)
+            .context("Step C: rail cap write failed")?;
+        step_c_written = true;
+        log_audit_write(&AuditWriteRecord {
+            pci_bus_id: &probe.pci_bus_id,
+            driver: &probe.driver_version,
+            record: "rail_cap",
+            pre_eff_uv: Some(probe.cap_limit.eff_uv),
+            pre_off_uv: probe.cap_limit.off_uv,
+            written_off_uv: plan.step_c_cap_new_off_uv,
+            post_eff_uv: Some(rb42.eff_uv),
+            post_off_uv: rb42.off_uv,
+        });
+        ensure!(
+            rb42.eff_uv == plan.target_uv,
+            "Step C readback mismatch on the rail cap: expected eff_uV={} got {}",
+            plan.target_uv,
+            rb42.eff_uv
+        );
+
+        // Post-apply V/F status readback: verify F(at voltage cap) >= lock_mhz, else revert and refuse.
+        let vf_after = backend
+            .read_vf_status()
+            .context("post-apply V/F status readback (runtime V/f curve) failed")?;
+        let f_at_cap_mhz = vf_after
+            .max_clock_at_voltage_cap_mhz(plan.target_uv)
+            .context("post-apply F(at voltage cap) lookup failed")?;
+        ensure!(
+            f_at_cap_mhz >= lock_mhz,
+            "post-apply curve readback failed: F(at cap {} mV) = {} MHz < lock {} MHz (reverting and refusing undervolt)",
+            target_mv,
+            f_at_cap_mhz,
+            lock_mhz
+        );
+        eprintln!(
+            "[core-voltage][pci={}] curve-mode post-apply readback OK: F(at {} mV) = {} MHz >= lock {} MHz",
+            probe.pci_bus_id, target_mv, f_at_cap_mhz, lock_mhz
+        );
+        Ok(f_at_cap_mhz)
+    })();
+
+    match apply_res {
+        Ok(f_at_cap_mhz) => Ok((preimage, curve_plan, f_at_cap_mhz)),
+        Err(err) => {
+            if step_a_written || step_b_written || step_c_written {
+                eprintln!(
+                    "[core-voltage][pci={}] curve-mode apply/readback failed ({err:#}); executing immediate voltage restore",
+                    probe.pci_bus_id
+                );
+                let _ = restore_with_backend(backend, &preimage);
+            }
+            Err(err)
+        }
+    }
 }
 
 /// Executes the full design §2.2 apply sequence on `backend` using the standard (GB202/GB203)
@@ -1219,6 +1667,55 @@ impl LiveCoreVoltageBackend {
         (rc == 0 && uv > 0).then_some(uv)
     }
 
+    /// Reads and validates the runtime GPC V/f curve (zero writes; fails closed on any error).
+    pub fn read_vf_status_live(&self) -> Result<VfStatusCurve> {
+        let mut pts = vec![fp8_cuda_sys::Fp8VctlVfPoint::default(); VF_POINTS_GPC_COUNT];
+        let mut info = fp8_cuda_sys::Fp8VctlVfInfo::default();
+        let mut err = [0 as c_char; VCTL_ERR_LEN];
+        // SAFETY: live handle, `pts` holds `VF_POINTS_GPC_COUNT` entries, valid error buffer.
+        let rc = unsafe {
+            fp8_cuda_sys::fp8_vctl_read_vf_status(
+                self.handle,
+                pts.as_mut_ptr(),
+                pts.len() as u32,
+                &mut info,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        ensure!(rc == 0, "V/f curve read failed: {}", vctl_err(&err));
+        ensure!(
+            info.count as usize == VF_POINTS_GPC_COUNT,
+            "V/f curve point count {} != {VF_POINTS_GPC_COUNT}",
+            info.count
+        );
+        Ok(VfStatusCurve {
+            info_hdr: info.info_hdr,
+            active_points: info.active_points,
+            max_idx: info.max_idx,
+            gpc_points: pts
+                .iter()
+                .map(|p| VfStatusPoint {
+                    index: p.index,
+                    eff_uv: p.eff_uv,
+                    eff_mhz: p.eff_mhz,
+                    src_uv: p.src_uv,
+                    base_mhz_q16: p.base_mhz_q16,
+                    off_khz: p.off_khz,
+                    off_uv: p.off_uv,
+                })
+                .collect(),
+        })
+    }
+
+    /// GPU temperature (°C), if readable.
+    pub fn read_temp_c_live(&self) -> Option<u32> {
+        let mut t = 0u32;
+        // SAFETY: live handle, valid out pointer.
+        let rc = unsafe { fp8_cuda_sys::fp8_vctl_read_temp_c(self.handle, &mut t) };
+        (rc == 0 && t > 0 && t < 150).then_some(t)
+    }
+
     fn limit_from_raw(which: VoltLimit, l: &fp8_cuda_sys::Fp8VctlLimit) -> Result<RailLimitRecord> {
         RailLimitRecord::new(which, l.vfe_idx, l.eff_uv, l.off_uv)
     }
@@ -1291,6 +1788,14 @@ impl CoreVoltageBackend for LiveCoreVoltageBackend {
         ensure!(rc == 0, "{}", vctl_err(&err));
         Ok(rb)
     }
+
+    fn read_vf_status(&mut self) -> Result<VfStatusCurve> {
+        self.read_vf_status_live()
+    }
+
+    fn read_temp_c(&mut self) -> Option<u32> {
+        self.read_temp_c_live()
+    }
 }
 
 impl Drop for LiveCoreVoltageBackend {
@@ -1309,6 +1814,109 @@ pub fn run_probe_zero_write(pci_bus_id: &str, target_mv: Option<u32>) -> Result<
     let probe = backend.probe()?;
     print!("{}", format_probe_report(&probe, target_mv));
     Ok(probe)
+}
+
+/// Runs a zero-write V/F status curve dump (driver V/f curve) on `pci_bus_id`.
+///
+/// When `assume_offset_mhz` is `Some(off)` (dry-run approximation ONLY, when no NVML offset is
+/// currently applied on the stock curve), evaluates `V_status` at `lock_mhz - off` and labels the
+/// line explicitly as a dry-run approximation. Live `apply_live_curve` NEVER subtracts offset.
+pub fn run_vf_status_zero_write(
+    pci_bus_id: &str,
+    lock_mhz: Option<u32>,
+    target_mv: Option<u32>,
+    assume_offset_mhz: Option<i32>,
+) -> Result<VfStatusCurve> {
+    let mut backend = LiveCoreVoltageBackend::open(pci_bus_id)?;
+    let probe = backend.probe()?;
+    let temp_c = backend.read_temp_c();
+    let curve = backend.read_vf_status()?;
+    println!(
+        "vf-status (zero-write): pci={} name=\"{}\" driver={} temp={} C info_hdr=0x{:08x} active_points={} gpc_points={} stock_floor={:.1} mV curve_shift={} uV",
+        probe.pci_bus_id,
+        probe.gpu_name,
+        probe.driver_version,
+        temp_c.map_or_else(|| "N/A".to_string(), |t| t.to_string()),
+        curve.info_hdr,
+        curve.active_points,
+        curve.gpc_points.len(),
+        stock_floor_uv(&probe) as f64 / 1000.0,
+        probe.curve_shift_uv,
+    );
+    for pt in &curve.gpc_points {
+        println!(
+            "  gpc[{:3}] eff={:4} MHz @ {:7} uV (src={:7} uV) base={:.2} MHz off=({:+} kHz, {:+} uV)",
+            pt.index,
+            pt.eff_mhz,
+            pt.eff_uv,
+            pt.src_uv,
+            f64::from(pt.base_mhz_q16) / 65536.0,
+            pt.off_khz,
+            pt.off_uv,
+        );
+    }
+    if let (Some(lock), Some(mv)) = (lock_mhz, target_mv) {
+        let (lookup_mhz, note) = match assume_offset_mhz {
+            Some(off) if off != 0 => (
+                (lock as i32 - off).max(1) as u32,
+                format!(
+                    " [dry-run approximation (stock curve, offset not applied): lookup lock {lock} - ({off:+}) = {} MHz]",
+                    (lock as i32 - off).max(1)
+                ),
+            ),
+            _ => (lock, String::new()),
+        };
+        match compute_curve_voff_plan(&curve, lookup_mhz, mv, temp_c) {
+            Ok(plan) => println!(
+                "  curve-plan(lock={} MHz, target={} mV, temp={:?} C): V_status={:.1} mV -> shift={} uV ({:.2} mV, uncapped={} uV, capped={}){}",
+                lock,
+                plan.target_mv,
+                plan.temp_c,
+                f64::from(plan.v_status_uv) / 1000.0,
+                plan.shift_uv,
+                f64::from(plan.shift_uv) / 1000.0,
+                plan.uncapped_shift_uv,
+                plan.capped,
+                note,
+            ),
+            Err(e) => {
+                println!("  curve-plan(lock={lock} MHz, target={mv} mV): REFUSED ({e:#}){note}")
+            }
+        }
+    }
+    Ok(curve)
+}
+
+/// Applies `--core-voltage <target_mv>` using `--voff-mode=curve` on `pci_bus_id`.
+/// Caller MUST have already applied the NVML core clock offset and full SM lock before calling.
+/// Zero writes on any pre-check/curve-read error; automatically reverts and returns Err if
+/// post-apply readback `F(at voltage cap) < lock_mhz`.
+pub fn apply_live_curve<F>(
+    pci_bus_id: &str,
+    target_mv: u32,
+    lock_mhz: u32,
+    autotune_enabled: bool,
+    has_full_sm_lock: bool,
+    core_offset_mhz: i32,
+    persist_journal: F,
+) -> Result<(CoreVoltagePreimage, CurveShiftPlan, u32)>
+where
+    F: FnMut(&CoreVoltagePreimage) -> Result<()>,
+{
+    validate_write_policy(
+        target_mv,
+        autotune_enabled,
+        has_full_sm_lock,
+        is_effective_root(),
+        false,
+    )?;
+    let mut backend = LiveCoreVoltageBackend::open(pci_bus_id)?;
+    let probe = backend.probe()?;
+    validate_curve_mode_die(&probe)?;
+    let live_off = read_live_core_offset_mhz(pci_bus_id);
+    let external_vf = crate::lact::detect_external_vf(pci_bus_id);
+    validate_offset_guard(&probe, target_mv, core_offset_mhz, live_off, &external_vf)?;
+    apply_curve_with_backend(&mut backend, target_mv, lock_mhz, persist_journal)
 }
 
 /// Applies `--core-voltage <target_mv>` on `pci_bus_id` (enforcing all policy gates + hardened
@@ -1384,6 +1992,47 @@ mod tests {
         RailLimitRecord::new(which, vfe_idx, eff_uv, off_uv).unwrap()
     }
 
+    fn make_mock_gpc_curve(
+        base_slope_fn: impl Fn(usize, u32) -> u32,
+        voff_uv: i32,
+    ) -> VfStatusCurve {
+        let mut pts = Vec::with_capacity(VF_POINTS_GPC_COUNT);
+        for i in 0..VF_POINTS_GPC_COUNT {
+            // NVIDIA 6.25 mV grid starting at 450 mV, ceiling-rounded to 5 mV like real GB202/GB203 dumps.
+            let raw_uv = 450_000 + (i as u32) * 6_250;
+            let src_uv = raw_uv.div_ceil(5_000) * 5_000;
+            let eff_uv = (src_uv as i32 + voff_uv).max(250_000) as u32;
+            let eff_mhz = base_slope_fn(i, src_uv);
+            pts.push(VfStatusPoint {
+                index: i as u32,
+                eff_uv,
+                eff_mhz,
+                src_uv,
+                base_mhz_q16: eff_mhz << 16,
+                off_khz: 0,
+                off_uv: voff_uv,
+            });
+        }
+        VfStatusCurve {
+            info_hdr: 0x0000_00ff,
+            active_points: 648,
+            max_idx: 647,
+            gpc_points: pts,
+        }
+    }
+
+    /// Realistic RTX 5090 GPC curve with `+1000 MHz` NVML offset applied (matches live 2026-12-06 dump):
+    /// pt[56]=800mV->1630MHz, pt[57]=810mV->1712MHz, pt[58]=815mV->1802MHz,
+    /// pt[60]=825mV->1975MHz, pt[64]=850mV->2320MHz, pt[65]=860mV->2402MHz.
+    fn rtx5090_plus1000_mhz(idx: usize, _src_uv: u32) -> u32 {
+        if idx < 51 {
+            210
+        } else {
+            let base = 202 + (idx - 51) as u32 * 85;
+            (base + 1000).min(3400)
+        }
+    }
+
     struct MockBackend {
         gpu_name: String,
         driver: String,
@@ -1393,11 +2042,16 @@ mod tests {
         off_42_uv: i32,
         voff_uv: i32,
         meas_uv: Option<u32>,
+        temp_c: Option<u32>,
         events: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
         /// Simulate a driver where the floor write does not lower eff_uV (must fail & restore, never VFE).
         clamp_8e_eff: bool,
         /// Simulate a readback mismatch during restore on the cap.
         mismatch_restore_42: bool,
+        /// Simulate a failed the runtime V/f curve VF status read (must fail closed with zero writes).
+        fail_vf_read: bool,
+        /// Simulate the curve shift NOT moving the runtime curve (so post-apply F(at cap) < lock -> revert).
+        ignore_voff_in_vf_read: bool,
     }
 
     impl MockBackend {
@@ -1411,9 +2065,12 @@ mod tests {
                 off_42_uv: 0,
                 voff_uv: 0,
                 meas_uv: Some(815_000),
+                temp_c: Some(52),
                 events: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
                 clamp_8e_eff: false,
                 mismatch_restore_42: false,
+                fail_vf_read: false,
+                ignore_voff_in_vf_read: false,
             }
         }
 
@@ -1427,9 +2084,12 @@ mod tests {
                 off_42_uv: 0,
                 voff_uv: 0,
                 meas_uv: Some(810_000),
+                temp_c: Some(50),
                 events: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
                 clamp_8e_eff: false,
                 mismatch_restore_42: false,
+                fail_vf_read: false,
+                ignore_voff_in_vf_read: false,
             }
         }
 
@@ -1443,9 +2103,12 @@ mod tests {
                 off_42_uv: 0,
                 voff_uv: 0,
                 meas_uv: Some(650_000),
+                temp_c: Some(50),
                 events: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
                 clamp_8e_eff: false,
                 mismatch_restore_42: false,
+                fail_vf_read: false,
+                ignore_voff_in_vf_read: false,
             }
         }
     }
@@ -1566,6 +2229,22 @@ mod tests {
                 .push(format!("shift_set:{new_voff_uv}"));
             self.voff_uv = new_voff_uv;
             Ok(self.voff_uv)
+        }
+
+        fn read_vf_status(&mut self) -> Result<VfStatusCurve> {
+            if self.fail_vf_read {
+                bail!("mock V/f curve read failure");
+            }
+            let applied_voff = if self.ignore_voff_in_vf_read {
+                0
+            } else {
+                self.voff_uv
+            };
+            Ok(make_mock_gpc_curve(rtx5090_plus1000_mhz, applied_voff))
+        }
+
+        fn read_temp_c(&mut self) -> Option<u32> {
+            self.temp_c
         }
     }
 
@@ -2165,5 +2844,270 @@ mod tests {
             dec_skip,
             Some(DeferredVoltageDecision::Skip { .. })
         ));
+    }
+
+    // ------------------------------------------------------------------------
+    // Batch 12 Part A3: V/F status curve parsing & --voff-mode=curve unit tests
+    // ------------------------------------------------------------------------
+
+    /// The V/f table parser lives in the closed kernel library; its fail-closed cases (sizes,
+    /// short masks, duplicate-field and type mismatches) are checked there on synthetic tables.
+    #[test]
+    fn b12_a3_vf_status_parser_validates_layout_and_fails_closed_on_mismatches() {
+        if fp8_cuda_sys::STUB_KERNELS {
+            return; // no kernel library in a stub-kernels build
+        }
+        let failures = unsafe { fp8_cuda_sys::fp8_vctl_parse_selftest() };
+        assert_eq!(
+            failures, 0,
+            "V/f parser self-test failure mask 0x{failures:x}"
+        );
+    }
+
+    #[test]
+    fn b12_a3_curve_formula_rounding_cold_margin_and_150mv_cap() {
+        // Build an exact synthetic curve where 1942 MHz sits at 835 mV and 2340 MHz at 920 mV.
+        let curve = make_mock_gpc_curve(
+            |idx, src_uv| {
+                if src_uv < 800_000 {
+                    210
+                } else if src_uv < 835_000 {
+                    1800
+                } else if src_uv < 920_000 {
+                    1950
+                } else {
+                    2340 + (idx as u32).saturating_sub(70) * 15
+                }
+            },
+            0,
+        );
+
+        // Warm (>= 45 C): V_status(1942) = 835 mV, target = 795 mV -> raw = 835 - 795 + 25 = 65 mV
+        // ceil_to_6250(65_000) = 68_750 uV -> shift = -68_750 uV.
+        let warm = compute_curve_voff_plan(&curve, 1942, 795, Some(52)).unwrap();
+        assert_eq!(warm.v_status_uv, 835_000);
+        assert_eq!(warm.cold_margin_uv, 0);
+        assert_eq!(warm.raw_needed_uv, 65_000);
+        assert_eq!(warm.shift_uv, -68_750);
+        assert!(!warm.capped);
+
+        // Cold (< 45 C): adds +12.5 mV margin -> raw = 77_500 -> ceil_to_6250 = 81_250 uV.
+        let cold = compute_curve_voff_plan(&curve, 1942, 795, Some(28)).unwrap();
+        assert_eq!(cold.cold_margin_uv, CURVE_COLD_EXTRA_MARGIN_UV);
+        assert_eq!(cold.raw_needed_uv, 77_500);
+        assert_eq!(cold.shift_uv, -81_250);
+        assert!(!cold.capped);
+
+        // Cap at 150 mV: V_status(2340) = 920 mV, target = 715 mV, warm -> raw = 230 mV -> capped at -150_000 uV.
+        let capped = compute_curve_voff_plan(&curve, 2340, 715, Some(55)).unwrap();
+        assert_eq!(capped.v_status_uv, 920_000);
+        assert_eq!(capped.uncapped_shift_uv, -231_250);
+        assert_eq!(capped.shift_uv, -150_000);
+        assert!(capped.capped);
+
+        // Out-of-range lock clock (exceeds max frequency on curve) must fail closed.
+        assert!(compute_curve_voff_plan(&curve, 5000, 795, Some(50)).is_err());
+    }
+
+    #[test]
+    fn b12_a3_shipped_rtx5090_eff_715mv_case() {
+        // Shipped RTX 5090 efficiency-uv: lock 1717 MHz, +1000 MHz offset, target 715 mV.
+        // Live GB202 curve: pt[56]=800mV->1630MHz, pt[57]=810mV->1712MHz, pt[58]=815mV->1802MHz.
+        let mut mock = MockBackend::rtx5090();
+        let curve = mock.read_vf_status().unwrap();
+        assert_eq!(curve.voltage_for_clock_uv(1717).unwrap(), 815_000);
+
+        // Warm (50 C): 815 - 715 + 25 = 125 mV -> exact 20 x 6.25 mV = -125_000 uV (uncapped).
+        let warm = compute_curve_voff_plan(&curve, 1717, 715, Some(50)).unwrap();
+        assert_eq!(warm.shift_uv, -125_000);
+        assert!(!warm.capped);
+
+        // Cold (26 C): 815 - 715 + 25 + 12.5 = 137.5 mV -> exact 22 x 6.25 mV = -137_500 uV (uncapped).
+        let cold = compute_curve_voff_plan(&curve, 1717, 715, Some(26)).unwrap();
+        assert_eq!(cold.shift_uv, -137_500);
+        assert!(!cold.capped);
+
+        // Full curve apply on mock RTX 5090 (warm 50 C) passes post-apply readback F(715 mV) >= 1717 MHz.
+        let events = mock.events.clone();
+        let mut journal_written = false;
+        let (pre, plan, f_at_cap) = apply_curve_with_backend(&mut mock, 715, 1717, |_| {
+            assert!(events.borrow().is_empty(), "journal must precede writes");
+            journal_written = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(journal_written);
+        assert_eq!(plan.shift_uv, -125_000);
+        assert!(
+            f_at_cap >= 1717,
+            "expected F(at 715 mV) >= 1717 MHz, got {f_at_cap}"
+        );
+        assert_eq!(
+            *events.borrow(),
+            vec!["floor_set:-85000", "shift_set:-125000", "cap_set:-380000",]
+        );
+        restore_with_backend(&mut mock, &pre).unwrap();
+    }
+
+    #[test]
+    fn b12_a3_curve_fail_closed_on_read_error_and_low_floor_die() {
+        // 1. Failed VF status read -> Err with zero writes and zero journal writes.
+        let mut b90 = MockBackend::rtx5090();
+        b90.fail_vf_read = true;
+        let mut journal_called = false;
+        let res = apply_curve_with_backend(&mut b90, 795, 1942, |_| {
+            journal_called = true;
+            Ok(())
+        });
+        assert!(res.is_err());
+        assert!(!journal_called);
+        assert!(b90.events.borrow().is_empty());
+
+        // 2. Low-floor die (GB206, stock rail floor = 655 mV < 800 mV) -> REFUSED with zero writes.
+        let mut b60 = MockBackend::rtx5060ti();
+        let res60 = apply_curve_with_backend(&mut b60, 840, 2295, |_| {
+            journal_called = true;
+            Ok(())
+        });
+        let err60 = format!("{:#}", res60.unwrap_err());
+        assert!(err60.contains("low-floor"), "{err60}");
+        assert!(!journal_called);
+        assert!(b60.events.borrow().is_empty());
+    }
+
+    #[test]
+    fn b12_a3_curve_post_apply_readback_reverts_when_freq_at_cap_below_lock() {
+        // Simulate the curve shift failing to shift the runtime V/F curve: after applying 715 mV cap,
+        // F(at 715 mV) remains 210 MHz < 1717 MHz -> MUST immediately revert rail cap -> curve shift -> rail floor.
+        let mut mock = MockBackend::rtx5090();
+        mock.ignore_voff_in_vf_read = true;
+        let events = mock.events.clone();
+        let res = apply_curve_with_backend(&mut mock, 715, 1717, |_| Ok(()));
+        let err = format!("{:#}", res.unwrap_err());
+        assert!(
+            err.contains("post-apply curve readback failed"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                "floor_set:-85000",
+                "shift_set:-125000",
+                "cap_set:-380000",
+                "cap_set:0",
+                "shift_set:0",
+                "floor_set:0",
+            ]
+        );
+        let after = mock.probe().unwrap();
+        assert_eq!(
+            (
+                after.floor_limit.off_uv,
+                after.cap_limit.off_uv,
+                after.curve_shift_uv
+            ),
+            (0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn b12b_voff_mode_default_selection_per_die_and_overrides() {
+        assert_eq!(VoffMode::default(), VoffMode::Auto);
+
+        // High-floor GB202 (RTX 5090, stock rail floor = 800 mV)
+        let p_gb202 = MockBackend::rtx5090().probe().unwrap();
+        assert!(!is_low_floor_die(&p_gb202));
+        assert_eq!(
+            resolve_voff_mode(VoffMode::Auto, &p_gb202).unwrap(),
+            EffectiveVoffMode::Curve
+        );
+        assert_eq!(
+            resolve_voff_mode(VoffMode::Curve, &p_gb202).unwrap(),
+            EffectiveVoffMode::Curve
+        );
+        assert_eq!(
+            resolve_voff_mode(VoffMode::Loaded, &p_gb202).unwrap(),
+            EffectiveVoffMode::Loaded
+        );
+
+        // High-floor GB203 (RTX 5070 Ti, stock rail floor = 800 mV)
+        let mut p_gb203 = p_gb202.clone();
+        p_gb203.gpu_name = "NVIDIA GeForce RTX 5070 Ti".to_string();
+        p_gb203.pci_bus_id = "00000000:01:00.0".to_string();
+        assert!(!is_low_floor_die(&p_gb203));
+        assert_eq!(
+            resolve_voff_mode(VoffMode::Auto, &p_gb203).unwrap(),
+            EffectiveVoffMode::Curve
+        );
+        assert_eq!(
+            resolve_voff_mode(VoffMode::Curve, &p_gb203).unwrap(),
+            EffectiveVoffMode::Curve
+        );
+        assert_eq!(
+            resolve_voff_mode(VoffMode::Loaded, &p_gb203).unwrap(),
+            EffectiveVoffMode::Loaded
+        );
+
+        // Low-floor GB206 (RTX 5060 Ti, stock rail floor = 655 mV < 800 mV)
+        let p_gb206 = MockBackend::rtx5060ti().probe().unwrap();
+        assert!(is_low_floor_die(&p_gb206));
+        assert_eq!(
+            resolve_voff_mode(VoffMode::Auto, &p_gb206).unwrap(),
+            EffectiveVoffMode::Loaded
+        );
+        assert_eq!(
+            resolve_voff_mode(VoffMode::Loaded, &p_gb206).unwrap(),
+            EffectiveVoffMode::Loaded
+        );
+        let err = format!(
+            "{:#}",
+            resolve_voff_mode(VoffMode::Curve, &p_gb206).unwrap_err()
+        );
+        assert!(
+            err.contains("low-floor"),
+            "expected low-floor refusal, got: {err}"
+        );
+    }
+
+    #[test]
+    fn oq069_gb202_eco_uv_guard_matrix() {
+        use fp8_protocol::OperandMode;
+
+        // Die detection: GB202 vs GB203 / GB206.
+        assert!(is_gb202_die("rtx5090", Some(170)));
+        assert!(is_gb202_die("NVIDIA GeForce RTX 5090", Some(170)));
+        assert!(is_gb202_die("GB202-300", None));
+        assert!(is_gb202_die("unknown-sku", Some(170)));
+        assert!(!is_gb202_die("rtx5070ti", Some(70)));
+        assert!(!is_gb202_die("NVIDIA GeForce RTX 5070 Ti", Some(70)));
+        assert!(!is_gb202_die("rtx5060ti_16gb", Some(36)));
+        assert!(!is_gb202_die("NVIDIA GeForce RTX 5060 Ti", Some(36)));
+
+        // 1. GB202 eco + core-voltage / -uv profile -> refused with OQ-069 + stock-voltage note.
+        let err = format!(
+            "{:#}",
+            validate_gb202_eco_uv_guard(true, OperandMode::Eco, true, false).unwrap_err()
+        );
+        assert!(err.contains("OQ-069"), "missing OQ-069 in error: {err}");
+        assert!(
+            err.contains("stock voltage is allowed"),
+            "missing stock-voltage guidance in error: {err}"
+        );
+        assert!(
+            err.contains("--allow-eco-uv"),
+            "missing override hint in error: {err}"
+        );
+
+        // 2. GB202 eco + core-voltage + explicit ack -> allowed.
+        validate_gb202_eco_uv_guard(true, OperandMode::Eco, true, true).unwrap();
+
+        // 3. GB202 eco at stock voltage -> allowed without ack.
+        validate_gb202_eco_uv_guard(true, OperandMode::Eco, false, false).unwrap();
+
+        // 4. GB203 / GB206 eco + core-voltage -> allowed without ack.
+        validate_gb202_eco_uv_guard(false, OperandMode::Eco, true, false).unwrap();
+
+        // 5. GB202 stock + core-voltage -> unchanged (allowed).
+        validate_gb202_eco_uv_guard(true, OperandMode::Stock, true, false).unwrap();
     }
 }

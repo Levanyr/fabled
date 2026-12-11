@@ -6,6 +6,7 @@ use std::fmt;
 use std::sync::{Arc, RwLock};
 
 use anyhow::{Result, ensure};
+use fp8_protocol::eco::{OperandMode, derive_eco_seed_a, derive_eco_seed_b};
 use fp8_protocol::v4_bridge::{
     ExtractedPlaneOpening, compute_difficulty_bound_le, encode_p_a_dense, encode_p_b_dense, key_a,
     key_b,
@@ -339,6 +340,12 @@ impl StubRet for usize {
     }
 }
 #[cfg(feature = "stub-kernels")]
+impl StubRet for f64 {
+    fn stub() -> Self {
+        -1.0
+    }
+}
+#[cfg(feature = "stub-kernels")]
 impl StubRet for () {
     fn stub() -> Self {}
 }
@@ -386,6 +393,23 @@ kernel_abi! {
     pub fn fp8_pipeline_create(cfg: *const Fp8PipelineConfig, handle_out: *mut *mut c_void) -> i32;
     pub fn fp8_pipeline_destroy(handle: *mut c_void);
     pub fn fp8_pipeline_vram_bytes(handle: *const c_void) -> usize;
+    pub fn fp8_pipeline_last_kernel_ms(handle: *const c_void) -> f64;
+    pub fn fp8_pipeline_set_operand_mode(handle: *mut c_void, operand_mode: u32) -> i32;
+    pub fn fp8_pipeline_set_eco_seeds(
+        handle: *mut c_void,
+        seed_a_32b: *const u8,
+        seed_b_32b: *const u8,
+    ) -> i32;
+    pub fn fp8_eco_fill_host(
+        device_idx: i32,
+        side: u32,
+        rows: i32,
+        k: i32,
+        seed_32b: *const u8,
+        round_nonce: u64,
+        out_host: *mut i8,
+    ) -> i32;
+    pub fn fp8_eco_set_pattern_host(device_idx: i32, operand_mode: u32) -> i32;
     pub fn fp8_pipeline_update_job(handle: *mut c_void, job: *const Fp8JobDesc) -> i32;
     pub fn fp8_pipeline_run_rounds(
         handle: *mut c_void,
@@ -536,6 +560,17 @@ kernel_abi! {
         err: *mut c_char,
         err_len: usize,
     ) -> i32;
+    pub fn fp8_vctl_read_vf_status(
+        h: *mut c_void,
+        pts: *mut Fp8VctlVfPoint,
+        cap: u32,
+        info_out: *mut Fp8VctlVfInfo,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32;
+    pub fn fp8_vctl_read_temp_c(h: *mut c_void, out: *mut u32) -> i32;
+    /// Checks the closed library's V/f table parser on synthetic tables (0 = all cases pass).
+    pub fn fp8_vctl_parse_selftest() -> i32;
     pub fn fp8_vctl_set_curve_shift(
         h: *mut c_void,
         new_shift_uv: i32,
@@ -636,7 +671,33 @@ impl Default for Fp8VctlProbe {
     }
 }
 
+/// One runtime V/f curve point read by the voltage backend.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Fp8VctlVfPoint {
+    pub index: u32,
+    pub eff_uv: u32,
+    pub eff_mhz: u32,
+    pub src_uv: u32,
+    pub base_mhz_q16: u32,
+    pub off_khz: i32,
+    pub off_uv: i32,
+    pub _reserved: u32,
+}
+
+/// Header of a runtime V/f curve read.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Fp8VctlVfInfo {
+    pub info_hdr: u32,
+    pub active_points: u32,
+    pub max_idx: u32,
+    pub count: u32,
+}
+
 const _: () = {
+    assert!(std::mem::size_of::<Fp8VctlVfPoint>() == 32);
+    assert!(std::mem::size_of::<Fp8VctlVfInfo>() == 16);
     assert!(std::mem::size_of::<Fp8VctlLimit>() == 16);
     assert!(std::mem::size_of::<Fp8VctlProbe>() == 304);
 };
@@ -945,6 +1006,51 @@ pub fn noisy_quantize_gpu(
     Ok(out)
 }
 
+/// Fills a `(rows x k)` clean int8 eco matrix on the GPU and returns it to host memory
+/// for bit-exact CPU vs GPU verification.
+/// Test helper: selects the eco layout of `mode` (`Eco` / `Eco2`) for [`eco_fill_host`] on `device_idx`.
+pub fn eco_set_pattern_host(device_idx: i32, mode: OperandMode) -> Result<()> {
+    ensure!(
+        mode.is_eco(),
+        "eco_set_pattern_host needs an eco mode, got {mode}"
+    );
+    let rc = unsafe { fp8_eco_set_pattern_host(device_idx, mode.to_u32()) };
+    if rc != 0 {
+        return Err(CudaOpError::new("fp8_eco_set_pattern_host", rc, "").into());
+    }
+    Ok(())
+}
+
+pub fn eco_fill_host(
+    device_idx: i32,
+    side: u32,
+    rows: i32,
+    k: i32,
+    seed: &[u8; 32],
+    round_nonce: u64,
+) -> Result<Vec<i8>> {
+    ensure!(
+        rows > 0 && k >= 1024 && k % 32 == 0,
+        "invalid eco fill shape {rows}x{k}"
+    );
+    let mut out = vec![0i8; (rows as usize) * (k as usize)];
+    let rc = unsafe {
+        fp8_eco_fill_host(
+            device_idx,
+            side,
+            rows,
+            k,
+            seed.as_ptr(),
+            round_nonce,
+            out.as_mut_ptr(),
+        )
+    };
+    if rc != 0 {
+        return Err(CudaOpError::new("fp8_eco_fill_host", rc, "").into());
+    }
+    Ok(out)
+}
+
 /// Extracted four-plane Merkle openings from one winning hit in VRAM.
 #[derive(Debug, Clone)]
 pub struct ExtractedHitOpenings {
@@ -1058,6 +1164,8 @@ pub struct BurstResult {
 pub struct GpuPipeline {
     handle: *mut c_void,
     cfg: Fp8PipelineConfig,
+    operand_mode: OperandMode,
+    eco_nonce_space: u64,
     abort_inner: Arc<AbortHandleInner>,
     scratch: OpeningScratch,
 }
@@ -1097,9 +1205,44 @@ impl GpuPipeline {
         Ok(Self {
             handle,
             cfg,
+            operand_mode: OperandMode::Stock,
+            eco_nonce_space: 0,
             abort_inner,
             scratch,
         })
+    }
+
+    /// Configures stock (default) or opt-in eco clean operand mode and per-GPU `nonce_space`
+    /// used to bind 256-bit per-job eco seeds so distinct cards/rigs never share a ticket space.
+    ///
+    /// `OperandMode::Eco` is resolved for this die here ([`OperandMode::resolve_for_sm_count`]);
+    /// [`Self::operand_mode`] returns the resolved layout (`Eco1` / `Eco2`).
+    pub fn set_operand_mode(&mut self, mode: OperandMode, nonce_space: u64) -> Result<()> {
+        let sm_count = get_device_info(self.cfg.device_idx)?.sm_count;
+        let mode = mode.resolve_for_sm_count(sm_count);
+        // OQ-072 (2026-12-07): eco2 at Balanced (lock 1942 + offset +900, memory 810) hung the RTX 5090 PC
+        // ~80 s in (hardware watchdog reset, no Xid), like OQ-069. Fail closed on GB202 unless acknowledged.
+        if mode == OperandMode::Eco2
+            && sm_count >= 128
+            && std::env::var("FP8_ALLOW_ECO2_GB202").as_deref() != Ok("1")
+        {
+            anyhow::bail!(
+                "REFUSED (OQ-072): --operands eco2 hung an RTX 5090 (GB202) host on 2026-12-07; it is blocked \
+                 on GB202. Use --operands eco (eco v1 on this card) or stock. Set FP8_ALLOW_ECO2_GB202=1 only \
+                 if you accept the risk."
+            );
+        }
+        let rc = unsafe { fp8_pipeline_set_operand_mode(self.handle, mode.to_u32()) };
+        if rc != 0 {
+            return Err(CudaOpError::new("fp8_pipeline_set_operand_mode", rc, "").into());
+        }
+        self.operand_mode = mode;
+        self.eco_nonce_space = nonce_space;
+        Ok(())
+    }
+
+    pub fn operand_mode(&self) -> OperandMode {
+        self.operand_mode
     }
 
     pub fn config(&self) -> &Fp8PipelineConfig {
@@ -1108,6 +1251,12 @@ impl GpuPipeline {
 
     pub fn vram_bytes(&self) -> usize {
         unsafe { fp8_pipeline_vram_bytes(self.handle) }
+    }
+
+    /// GPU-side elapsed milliseconds recorded for the most recent `run_rounds` call
+    /// (`0.0` if unavailable or before any rounds ran).
+    pub fn last_kernel_ms(&self) -> f64 {
+        unsafe { fp8_pipeline_last_kernel_ms(self.handle) }
     }
 
     /// Returns a cloneable, thread-safe handle to trigger zero-copy abort while `run_rounds` is executing.
@@ -1220,6 +1369,18 @@ impl GpuPipeline {
     ) -> Result<()> {
         let hash_id = HashId::from_chunk_len(self.cfg.chunk_len as usize)
             .ok_or_else(|| anyhow::anyhow!("unsupported chunk_len {}", self.cfg.chunk_len))?;
+        let ka = key_a(proposed_header);
+        let kb = key_b(ancestor_header);
+        if self.operand_mode.is_eco() {
+            let seed_a = derive_eco_seed_a(&ka, &kb, b_seed, self.eco_nonce_space);
+            let seed_b = derive_eco_seed_b(&kb, b_seed, self.eco_nonce_space);
+            let rc = unsafe {
+                fp8_pipeline_set_eco_seeds(self.handle, seed_a.as_ptr(), seed_b.as_ptr())
+            };
+            if rc != 0 {
+                return Err(CudaOpError::new("fp8_pipeline_set_eco_seeds", rc, "").into());
+            }
+        }
         let job = Fp8JobDesc {
             b_seed,
             job_seq,
@@ -1230,8 +1391,8 @@ impl GpuPipeline {
                 self.cfg.lottery_w as u32,
                 self.cfg.k as u32,
             ),
-            key_a: key_a(proposed_header),
-            key_b: key_b(ancestor_header),
+            key_a: ka,
+            key_b: kb,
             p_a: encode_p_a_dense(self.cfg.m as u32, self.cfg.lottery_h as u32, hash_id),
             p_b: encode_p_b_dense(
                 self.cfg.k as u32,

@@ -1,5 +1,5 @@
 Fabled
-Copyright (c) 2026 The Fabled contributors
+Copyright (c) 2026 Levanyr
 
 The Rust source code in this repository is licensed under MIT OR Apache-2.0.
 The prebuilt kernel library (libfabled_kernels.a) is licensed under LICENSE-KERNELS.
@@ -21,10 +21,14 @@ This product includes or links third-party software:
    libnvidia-api.so.1) and, for benchmarks only, libcublasLt.so at run time from the
    user's driver installation; they are not distributed with Fabled.
 
-3. Rust crates from crates.io, listed in Cargo.lock, each under its own licence
+3. Cyberminer (eco v2 operand layout, --operands eco2), MIT License,
+   Copyright (c) 2026 Cyberminer contributors. Full text: THIRD_PARTY_NOTICES.md.
+
+4. Rust crates from crates.io, listed in Cargo.lock, each under its own licence
    (mostly MIT and/or Apache-2.0). `cargo about` or `cargo license` lists them.
 
 Acknowledgements
 
-- The experimental --core-voltage method (rail floor/cap limits plus a V/f curve shift)
-  was learned from studying OPMiner; Fabled's implementation is its own code.
+- Thanks to OPMiner (https://opminer.dev): the experimental --core-voltage method (rail
+  floor/cap limits plus a V/f curve shift) was learned from studying their work. Fabled's
+  implementation is its own code.

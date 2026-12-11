@@ -14,6 +14,8 @@ use crate::nvml::{
 
 /// Blackwell `sm_120` dense FP8 tensor peak: 4 tensor cores x 512 FLOP/clk = 2,048 FLOP/clk/SM.
 pub const SM120_FP8_DENSE_FLOPS_PER_CLK_PER_SM: f64 = 2048.0;
+/// Blackwell `sm_120` dense FP8 tensor peak in MACs: 1,024 dense FP8 MAC/clk/SM (= 2,048 FLOP/clk/SM).
+pub const SM120_FP8_DENSE_MACS_PER_CLK_PER_SM: f64 = 1024.0;
 
 /// Decodes an NVML clocks-event (throttle) reason mask into a stable `|`-joined tag string.
 ///
@@ -68,6 +70,29 @@ pub fn compute_fp8_peak_pct_at_clk(
     }
     let peak_tf = f64::from(sm_count) * SM120_FP8_DENSE_FLOPS_PER_CLK_PER_SM * avg_sm_mhz * 1e-6;
     (peak_tf > 0.0 && effective_tflops > 0.0).then_some(100.0 * effective_tflops / peak_tf)
+}
+
+/// Dense FP8 tensor peak in TMAC/s (= Pearl TH/s) at the live median SM clock:
+/// `peak = sm_count * 1024 dense FP8 MAC/clk * median_sm_mhz * 1e-6`.
+pub fn compute_fp8_tensor_peak_tmacs(sm_count: i32, median_sm_mhz: f64) -> Option<f64> {
+    if sm_count <= 0 || !median_sm_mhz.is_finite() || median_sm_mhz <= 0.0 {
+        return None;
+    }
+    Some(f64::from(sm_count) * SM120_FP8_DENSE_MACS_PER_CLK_PER_SM * median_sm_mhz * 1e-6)
+}
+
+/// `% of dense FP8 tensor peak` for a measured TMAC/s (kernel-only) or Pearl TH/s (full-wall)
+/// against `sm_count * 1024 dense FP8 MAC/clk * median_sm_mhz`.
+pub fn compute_fp8_peak_pct_tmacs(
+    sm_count: i32,
+    median_sm_mhz: f64,
+    measured_tmacs: f64,
+) -> Option<f64> {
+    if !measured_tmacs.is_finite() || measured_tmacs <= 0.0 {
+        return None;
+    }
+    let peak_tmacs = compute_fp8_tensor_peak_tmacs(sm_count, median_sm_mhz)?;
+    (peak_tmacs > 0.0).then_some(100.0 * measured_tmacs / peak_tmacs)
 }
 
 /// Board energy per FP8 MAC in pJ: `2 * W / (TFLOP/s)` (1 MAC = 2 FLOP).
@@ -254,7 +279,26 @@ mod tests {
     fn invalid_inputs_yield_none() {
         assert_eq!(compute_fp8_peak_pct_at_clk(0, 2294.0, 700.0), None);
         assert_eq!(compute_fp8_peak_pct_at_clk(170, f64::NAN, 700.0), None);
+        assert_eq!(compute_fp8_tensor_peak_tmacs(0, 2745.0), None);
+        assert_eq!(compute_fp8_tensor_peak_tmacs(36, 0.0), None);
+        assert_eq!(compute_fp8_tensor_peak_tmacs(36, f64::NAN), None);
+        assert_eq!(compute_fp8_peak_pct_tmacs(36, 2745.0, 0.0), None);
+        assert_eq!(compute_fp8_peak_pct_tmacs(36, 2745.0, f64::INFINITY), None);
         assert_eq!(compute_pj_per_mac(0.0, 700.0), None);
         assert_eq!(compute_pj_per_mac(500.0, f64::INFINITY), None);
+    }
+
+    #[test]
+    fn b14_tensor_peak_tmacs_and_pct_match_fixed_36sm_2745mhz_vector() {
+        // 36 SM x 1024 dense FP8 MAC/clk x 2745 MHz = 101.19168 TMAC/s (101.19 TMAC/s).
+        let peak = compute_fp8_tensor_peak_tmacs(36, 2745.0).unwrap();
+        assert!((peak - 101.19168).abs() < 1e-9, "got {peak}");
+        assert_eq!(format!("{peak:.2}"), "101.19");
+
+        // Kernel-only TMAC/s % of peak and full-wall TH/s % of peak (Cyberminer 99.0-99.4% metric).
+        let kernel_pct = compute_fp8_peak_pct_tmacs(36, 2745.0, 100.5845).unwrap();
+        assert!((kernel_pct - 99.40).abs() < 0.01, "got {kernel_pct}");
+        let wall_pct = compute_fp8_peak_pct_tmacs(36, 2745.0, 100.1798).unwrap();
+        assert!((wall_pct - 99.00).abs() < 0.01, "got {wall_pct}");
     }
 }

@@ -1817,7 +1817,7 @@ pub fn next_backoff_core_offset(current_offset_mhz: i32) -> Option<i32> {
     }
 }
 
-/// Actuator-level autotune offset cap (CLAUDE.md section 3, tune policy): no autotune path
+/// Actuator-level autotune offset cap (tune policy): no autotune path
 /// (manual `--core-offsets` sweep, V/f frontier, guardband, probes, backoff) applies a core
 /// offset above +210 MHz, with or without an `lgc` cap. Outside autotune the user's offset is
 /// applied as configured.
