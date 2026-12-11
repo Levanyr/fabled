@@ -1,0 +1,27 @@
+[package]
+name = "fp8-miner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+dev-build = []
+# Build without the kernel library (see fp8-cuda-sys); the binary cannot drive a GPU.
+stub-kernels = ["fp8-cuda-sys/stub-kernels"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+ctrlc.workspace = true
+fp8-cuda-sys = { path = "../fp8-cuda-sys" }
+fp8-net-gateway = { path = "../fp8-net-gateway" }
+fp8-net-stratum = { path = "../fp8-net-stratum" }
+fp8-protocol = { path = "../fp8-protocol" }
+getrandom.workspace = true
+libc.workspace = true
+pearl-blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+zk-pow.workspace = true

@@ -1,0 +1,1 @@
+{"note": "Pre-existing lint debt at b4e51d1, ratcheted by .github/workflows/ci.yml. Lower clippy_warnings_max whenever debt is fixed; never raise it.", "clippy_warnings_max": 34, "rustfmt_hunks_at_b4e51d1": 280}

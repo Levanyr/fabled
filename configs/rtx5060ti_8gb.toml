@@ -1,0 +1,65 @@
+# Balanced / Max shape (unchanged). --preset efficiency mines 1536x4608x4096 (swizzle 6), the shape autotune picked
+# on a test rig's 5060 Ti 8 GB (2026-12-01, memory free: 0.684 vs 0.668 TH/W here, +2.4 %, -0.5 % TH/s;
+# internal test notes). Memory rules unchanged.
+name = "rtx5060ti_8gb"
+sm_count = 36
+l2_cache_mb = 32
+vram_budget_mb = 6144
+blocks_per_sm = 1
+swizzle_group = 6
+default_m = 1536
+default_n = 3840
+default_k = 5120
+lottery_h = 16
+lottery_w = 32
+
+# Tested operating profiles (GB206, 36 SMs; NVML offset MUST be 0 with --core-voltage, OQ-054;
+# full SM lock; measured on 8 GB cards d2/d3 in B9 Step 4).
+# - balanced-uv (900 mV) & efficiency-uv (840 mV): validated with deferred loaded-reference shift
+#   (6/6 restarts held lock within 5 MHz + 5-min soaks, 0 Xids; see OQ-056 for cold-start -30 MHz
+#   thermal V/f bin step on card d3 during 5-min efficiency-uv soak).
+# - eco (1935 / 810, L2-fit 1536x8448x2304 swz 6): stock-only because stock load voltage is already
+#   815-820 mV (66.0 TH/s @ 81.3 W = 0.812 TH/W); pinning 830 mV raised power to 83.9 W (0.788 TH/W,
+#   OQ-057).
+
+[[profiles]]
+name = "max"
+core_clock_mhz = 2900
+core_offset_mhz = 0
+mem_clock_mhz = 14001
+power_limit_w = 206
+geometry = "efficiency"
+evidence = "internal test notes (10-min soak 2026-12-05; stock only, power/thermal limited)"
+expect = { th_s = 87.8, w = 188.0, uv = false, stock_th_s = 87.8, stock_w = 188.0 }
+
+[[profiles]]
+name = "balanced"
+core_clock_mhz = 2450
+core_offset_mhz = 0
+mem_clock_mhz = 14001
+power_limit_w = 206
+geometry = "efficiency"
+undervolt_mv = 900
+evidence = "B9 Step 4b (6/6 restarts + 5-min soak on d2/d3, 2026-12-06; 2445 MHz @ 900 mV)"
+expect = { th_s = 84.2, w = 131.3, uv = true }
+
+[[profiles]]
+name = "efficiency"
+core_clock_mhz = 2300
+core_offset_mhz = 0
+mem_clock_mhz = 14001
+power_limit_w = 206
+geometry = "efficiency"
+undervolt_mv = 840
+evidence = "B9 Step 4b (6/6 restarts + 5-min soak on d2/d3, 2026-12-06; OQ-056 cold-start note) + S4 stock"
+expect = { th_s = 78.8, w = 105.6, uv = true, stock_th_s = 78.7, stock_w = 122.0 }
+
+[[profiles]]
+name = "eco"
+core_clock_mhz = 1935
+core_offset_mhz = 0
+mem_clock_mhz = 810
+power_limit_w = 150
+geometry = "default"
+evidence = "B9 Step 4d (3-min soak + L2-fit 1536x8448x2304 ABBA 2026-12-06; stock 815-820 mV beats 830 mV, OQ-057)"
+expect = { th_s = 66.0, w = 81.3, uv = false, stock_th_s = 66.0, stock_w = 81.3 }

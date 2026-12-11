@@ -1,0 +1,4 @@
+[submodule "third_party/pearl"]
+	path = third_party/pearl
+	url = https://github.com/pearl-research-labs/pearl.git
+	branch = fp8-scheme

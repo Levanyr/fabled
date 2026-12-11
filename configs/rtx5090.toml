@@ -1,0 +1,48 @@
+# Default shape for -c configs/rtx5090.toml, bench-pipeline and the gates. Without a config file, mine uses
+# the L2-resident 3840x13056x4096 (swizzle 6) with every preset on the RTX 5090 (M3, 2026-12-01: same TH/s with
+# memory free, and the shape of every measured 810-under-a-full-lock point; worker::l2_shape_for_every_preset).
+name = "rtx5090"
+sm_count = 170
+l2_cache_mb = 96
+vram_budget_mb = 24576
+blocks_per_sm = 1
+swizzle_group = 5
+default_m = 4096
+default_n = 10880
+default_k = 5120
+lottery_h = 16
+lottery_w = 32
+
+# Tested operating profiles (select with `--profile <name>` for stock voltage or `--profile <name>-uv`
+# for opt-in undervolt). PL is left unset on the RTX 5090 (LACT manages power limits on desktop).
+# No `eco` profile: R5b Eco (1200 + 810 + +800) has no undervolt data.
+
+[[profiles]]
+name = "max"
+core_clock_mhz = 2340
+core_offset_mhz = 1000
+mem_clock_mhz = 810
+geometry = "efficiency"
+undervolt_mv = 780
+evidence = "internal test notes (5-min confirm 2026-12-05)"
+expect = { th_s = 384.0, w = 442.9, uv = true, stock_th_s = 378.4, stock_w = 519.7 }
+
+[[profiles]]
+name = "balanced"
+core_clock_mhz = 1942
+core_offset_mhz = 900
+mem_clock_mhz = 810
+geometry = "efficiency"
+undervolt_mv = 795
+evidence = "internal test notes (5-min confirm 2026-12-05)"
+expect = { th_s = 318.1, w = 367.2, uv = true, stock_th_s = 319.6, stock_w = 405.7 }
+
+[[profiles]]
+name = "efficiency"
+core_clock_mhz = 1717
+core_offset_mhz = 1000
+mem_clock_mhz = 810
+geometry = "efficiency"
+undervolt_mv = 715
+evidence = "internal test notes (5-min confirm 2026-12-05)"
+expect = { th_s = 283.1, w = 265.9, uv = true, stock_th_s = 282.7, stock_w = 336.0 }

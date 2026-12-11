@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fp8-protocol",
+    "crates/fp8-cuda-sys",
+    "crates/fp8-miner",
+    "crates/fp8-net-gateway",
+    "crates/fp8-net-stratum",
+]
+exclude = [
+    "third_party",
+]
+
+[workspace.package]
+edition = "2024"
+version = "1.0.0-rc.1"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+clap = { version = "4.5", features = ["derive"] }
+ctrlc = { version = "3.4", features = ["termination"] }
+flate2 = "1.1"
+getrandom = "0.2"
+libc = "0.2"
+pearl-blake3 = { path = "third_party/pearl/pearl-blake3", features = ["serde"] }
+primitive-types = "0.12.1"
+rayon = "1.12"
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["arbitrary_precision"] }
+sha2 = "0.10"
+socket2 = { version = "0.6", features = ["all"] }
+toml = "0.8"
+webpki-roots = "1"
+zk-pow = { path = "third_party/pearl/zk-pow" }
+zstd = "0.13"

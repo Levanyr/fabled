@@ -1,0 +1,30 @@
+Fabled
+Copyright (c) 2026 The Fabled contributors
+
+The Rust source code in this repository is licensed under MIT OR Apache-2.0.
+The prebuilt kernel library (libfabled_kernels.a) is licensed under LICENSE-KERNELS.
+
+This product includes or links third-party software:
+
+1. Pearl (pearl-research-labs/pearl, consensus reference: zk-pow, pearl-blake3, plonky2)
+   Included as the git submodule third_party/pearl.
+   ISC License
+   Copyright (c) 2025-2026 Pearl Research Labs
+   Copyright (c) 2015-2016 The Decred developers
+   Full text: third_party/pearl/LICENSE. Components inside that tree (for example plonky2)
+   carry their own licence files.
+
+2. NVIDIA CUDA Runtime (libcudart_static), linked into release binaries and merged into the
+   release kernel library. Distributed under the NVIDIA CUDA Toolkit End User License
+   Agreement (https://docs.nvidia.com/cuda/eula/), as a redistributable component.
+   The miner loads the NVIDIA driver libraries (libcuda.so.1, libnvidia-ml.so.1,
+   libnvidia-api.so.1) and, for benchmarks only, libcublasLt.so at run time from the
+   user's driver installation; they are not distributed with Fabled.
+
+3. Rust crates from crates.io, listed in Cargo.lock, each under its own licence
+   (mostly MIT and/or Apache-2.0). `cargo about` or `cargo license` lists them.
+
+Acknowledgements
+
+- The experimental --core-voltage method (rail floor/cap limits plus a V/f curve shift)
+  was learned from studying OPMiner; Fabled's implementation is its own code.

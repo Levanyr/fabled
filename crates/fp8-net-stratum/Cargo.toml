@@ -1,0 +1,27 @@
+[package]
+name = "fp8-net-stratum"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+flate2.workspace = true
+fp8-protocol = { path = "../fp8-protocol" }
+getrandom.workspace = true
+libc.workspace = true
+primitive-types.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+webpki-roots.workspace = true
+zk-pow.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+fp8-protocol = { path = "../fp8-protocol", features = ["test-utils"] }
+rcgen.workspace = true

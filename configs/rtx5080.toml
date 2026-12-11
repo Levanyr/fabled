@@ -1,0 +1,11 @@
+name = "rtx5080"
+sm_count = 84
+l2_cache_mb = 64
+vram_budget_mb = 12288
+blocks_per_sm = 1
+swizzle_group = 7
+default_m = 3072
+default_n = 7168
+default_k = 5120
+lottery_h = 16
+lottery_w = 32

@@ -1,0 +1,21 @@
+[package]
+name = "fp8-cuda-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# No kernel library: every GPU entry point is a stub returning STUB_RC. For CI and development
+# machines without nvcc; the resulting binary cannot mine.
+stub-kernels = []
+
+[dependencies]
+anyhow.workspace = true
+fp8-protocol = { path = "../fp8-protocol" }
+zk-pow.workspace = true
+
+[dev-dependencies]
+fp8-net-stratum = { path = "../fp8-net-stratum" }
+pearl-blake3.workspace = true
+rayon.workspace = true
+serde_json.workspace = true

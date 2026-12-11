@@ -1,0 +1,11 @@
+name = "rtx5070"
+sm_count = 48
+l2_cache_mb = 48
+vram_budget_mb = 9216
+blocks_per_sm = 1
+swizzle_group = 6
+default_m = 2048
+default_n = 5376
+default_k = 5120
+lottery_h = 16
+lottery_w = 32

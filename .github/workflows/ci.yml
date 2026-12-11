@@ -1,0 +1,57 @@
+name: CI
+
+# GPU-free checks. The kernel library is replaced by the stub-kernels feature, so no CUDA
+# toolkit, nvcc or GPU is needed on the runner.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt, clippy ratchet, tests (stub kernels)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install the pinned toolchain
+        run: |
+          set -euo pipefail
+          CH="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -n1)"
+          rustup toolchain install "$CH" --profile minimal --component rustfmt,clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: rustfmt
+        run: cargo fmt --all --check
+      - name: bash -n
+        run: bash -n hiveos/*.sh scripts/*.sh
+      - name: Clippy ratchet
+        run: |
+          set -euo pipefail
+          cargo clippy --release --locked --workspace --all-targets \
+            --features fp8-cuda-sys/stub-kernels --message-format=short 2>&1 | tee clippy.txt
+          N="$(grep -cE '^[^ ]+:[0-9]+:[0-9]+: (warning|error):' clippy.txt || true)"
+          MAX="$(python3 -c 'import json; print(json.load(open("ci/lint_debt.json"))["clippy_warnings_max"])')"
+          echo "clippy diagnostics: $N (ratchet max $MAX)"
+          if [ "$N" -gt "$MAX" ]; then echo "clippy debt grew: $N > $MAX" >&2; exit 1; fi
+          cargo clippy --release --locked -p fp8-protocol --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --release --locked --workspace --features fp8-cuda-sys/stub-kernels
