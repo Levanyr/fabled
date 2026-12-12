@@ -126,7 +126,7 @@ enum OperandsArg {
     Eco,
     /// B13 eco v1 layout.
     Eco1,
-    /// B15 eco v2 (Cyberminer's clean layout, MIT).
+    /// B15 eco v2 (operand layout from Cyberminer, independently implemented).
     Eco2,
 }
 

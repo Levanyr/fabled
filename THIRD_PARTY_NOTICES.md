@@ -2,10 +2,12 @@
 
 ## Cyberminer (eco v2 operand layout, `--operands eco2`)
 
-`--operands eco2` uses the clean-operand layout published by Cyberminer
-(github.com/CyberHighPing/Cyberminer @ e2963d4, `src/job_generator.cuh`, `analytic_raw_byte` /
-`fill_ablation_block`), re-implemented in `crates/fp8-protocol/src/eco.rs` (`eco2_elem`) and
-the kernel library (`fp8_eco2_*`). Used under the MIT License:
+`--operands eco2` uses the eco v2 operand layout from Cyberminer, independently implemented.
+The layout follows the one Cyberminer published (github.com/CyberHighPing/Cyberminer @ e2963d4,
+`src/job_generator.cuh`, `analytic_raw_byte` / `fill_ablation_block`); it was implemented in our
+own code in `crates/fp8-protocol/src/eco.rs` (`eco2_elem`) and the kernel library
+(`fp8_eco2_*`), and no Cyberminer code was copied. Cyberminer's MIT License notice is kept
+below as a courtesy:
 
     MIT License
     

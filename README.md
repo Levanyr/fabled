@@ -189,8 +189,8 @@ Third-party notices (Pearl, ISC licence; NVIDIA CUDA runtime, CUDA EULA; Rust cr
   reference implementation, which Fabled verifies every share against.
 - [OPMiner](https://opminer.dev): the experimental undervolt method started from studying their
   work.
-- [Cyberminer](https://github.com/CyberHighPing/Cyberminer): the eco v2 operand layout
-  (`--operands eco2`), used under the MIT licence (see THIRD_PARTY_NOTICES.md).
+- [Cyberminer](https://github.com/CyberHighPing/Cyberminer): eco v2 operand layout from Cyberminer
+  (`--operands eco2`), independently implemented (see THIRD_PARTY_NOTICES.md).
 
 ## Contributing and security
 
