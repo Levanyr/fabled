@@ -598,7 +598,7 @@ struct NvmlPowerSave<'a> {
     sm_full_lock_mhz: Option<u32>,
     /// The power-save memory lock (MHz).
     target_mhz: u32,
-    /// `core_clock_lock`: the SM clock is a full lock outside P3 too.
+    /// `full_clock_lock`: the SM clock is a full lock outside P3 too.
     sm_always_full: bool,
     /// Canonical PCI Bus ID for live LACT re-check before direct-NVML memory switches (R5b-06).
     pci_bus_id: &'a str,
@@ -620,7 +620,7 @@ fn power_save_switch_ops(
     sm_always_full: bool,
 ) -> (ClockState, Vec<MemSwitchOp>) {
     let full = sm_cap_mhz.map_or(SmLock::Released, SmLock::Full);
-    // Outside P3 the SM clock is the miner's cap, or the user's full lock (`core_clock_lock`).
+    // Outside P3 the SM clock is the miner's cap, or the user's full lock (`full_clock_lock`).
     let cap = if sm_always_full {
         full
     } else {
@@ -1811,7 +1811,7 @@ mod tests {
         assert_eq!(ops, vec![MemLock(7001)]);
         let (_, ops) = power_save_switch_ops(PowerSaveAction::Release, 0, None, 7001, false);
         assert_eq!(ops, vec![MemReset]);
-        // `core_clock_lock`: the user's full lock is held outside P3 too, so the switch turns it
+        // `full_clock_lock`: the user's full lock is held outside P3 too, so the switch turns it
         // into a cap for the memory write and back into the full lock after (OQ-032).
         let (cur, ops) =
             power_save_switch_ops(PowerSaveAction::Lock(7001), 900, Some(1942), 7001, true);

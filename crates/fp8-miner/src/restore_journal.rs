@@ -40,16 +40,16 @@ pub struct RestoreJournal {
     /// LACT profile to re-apply last (an NVML offset replaced its curve).
     #[serde(default)]
     pub lact_profile: Option<String>,
-    /// Pre-write rail floor offset (uV) for `--core-voltage` restore.
+    /// Pre-write rail floor offset (uV) for `--undervolt` restore.
     #[serde(default)]
     pub orig_volt_floor_off_uv: Option<i32>,
-    /// Pre-write rail cap offset (uV) for `--core-voltage` restore.
+    /// Pre-write rail cap offset (uV) for `--undervolt` restore.
     #[serde(default)]
     pub orig_volt_cap_off_uv: Option<i32>,
-    /// Pre-write V/f curve shift (uV) for `--core-voltage` restore.
+    /// Pre-write V/f curve shift (uV) for `--undervolt` restore.
     #[serde(default)]
     pub orig_curve_shift_uv: Option<i32>,
-    /// Driver version active when `--core-voltage` wrote voltage limits.
+    /// Driver version active when `--undervolt` wrote voltage limits.
     #[serde(default)]
     pub rm_voltage_driver: Option<String>,
 }

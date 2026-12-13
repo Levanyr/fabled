@@ -303,32 +303,58 @@ struct MineArgs {
     #[arg(long, value_delimiter = ',')]
     gpu_share: Vec<u32>,
     /// Optional NVML power limit in watts (scalar or comma-separated per-GPU; 0 = unchanged; RAII restored on exit).
-    #[arg(long, value_delimiter = ',')]
+    #[arg(
+        long = "power-limit-w",
+        alias = "power-limit",
+        value_name = "W",
+        value_delimiter = ','
+    )]
     power_limit: Vec<u32>,
     /// Optional NVML locked max GPU core clock in MHz (scalar or comma-separated per-GPU; 0 = unchanged; RAII restored).
-    #[arg(long, value_delimiter = ',')]
+    #[arg(
+        long = "core-clock-mhz",
+        alias = "core-clock",
+        value_name = "MHZ",
+        value_delimiter = ','
+    )]
     core_clock: Vec<u32>,
-    /// Write --core-clock as a full lock (min = max) instead of a cap, on every GPU (TOML per
-    /// GPU: core_clock_lock = true). Use it with a memory lock: memory locked without a full SM
+    /// Write --core-clock-mhz as a full lock (min = max) instead of a cap, on every GPU (TOML per
+    /// GPU: full_clock_lock = true). Use it with a memory lock: memory locked without a full SM
     /// lock drops the L2 clock (OQ-027). Autotune already locks fully under a memory lock.
-    #[arg(long)]
+    #[arg(long = "full-clock-lock", alias = "core-clock-lock")]
     core_clock_lock: bool,
-    /// Optional NVML GPU core V/f clock offset in MHz (scalar or comma-separated per-GPU; RAII restored; >+210 MHz requires --core-clock).
-    #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
+    /// Optional NVML GPU core V/f clock offset in MHz (scalar or comma-separated per-GPU; RAII restored; >+210 MHz requires --core-clock-mhz).
+    #[arg(
+        long = "core-offset-mhz",
+        alias = "core-offset",
+        value_name = "MHZ",
+        value_delimiter = ',',
+        allow_hyphen_values = true
+    )]
     core_offset: Vec<i32>,
     /// Optional NVML locked memory clock in MHz (scalar or comma-separated per-GPU; 0 = unchanged; REFUSED if display active).
-    #[arg(long, value_delimiter = ',')]
+    #[arg(
+        long = "mem-clock-mhz",
+        alias = "mem-clock",
+        value_name = "MHZ",
+        value_delimiter = ','
+    )]
     mem_clock: Vec<u32>,
     /// Opt-in experimental core voltage (NVVDD) target in mV (scalar or comma-separated per-GPU;
-    /// 0 = unchanged; range 650..=900; root + allowlisted driver + --core-clock-lock required;
+    /// 0 = unchanged; range 650..=900; root + allowlisted driver + --full-clock-lock required;
     /// refused together with --autotune; NEVER used by default).
-    #[arg(long, value_delimiter = ',')]
+    #[arg(
+        long = "undervolt",
+        alias = "core-voltage",
+        value_name = "MV",
+        value_delimiter = ','
+    )]
     core_voltage: Vec<u32>,
-    /// Zero-write dry run for --core-voltage: runs every read-only structural check and prints
+    /// Zero-write dry run for --undervolt: runs every read-only structural check and prints
     /// the planned voltage writes without writing anything (works unprivileged).
-    #[arg(long)]
+    #[arg(long = "undervolt-dry-run", alias = "core-voltage-dry-run")]
     core_voltage_dry_run: bool,
-    /// Voltage-offset calculation mode for --core-voltage (`auto` default = `curve` on GB202/GB203
+    /// Voltage-offset calculation mode for --undervolt (`auto` default = `curve` on GB202/GB203
     /// high-floor dies, `loaded` on GB206 low-floor dies; `loaded` forces deferred loaded-ref on all dies;
     /// `curve` forces runtime the runtime V/f curve V/F status curve).
     #[arg(long, value_enum, default_value_t = core_voltage::VoffMode::Auto)]
@@ -410,7 +436,7 @@ struct MineArgs {
     /// Opt-in power saving: lock the GDDR7 clock at P3 (about half speed, e.g. 7,001 MHz on an
     /// RTX 5090) once the GPU's display has been off for 8 s, release it within about 1-2 s of
     /// the display being on or its state unknown, and release it on exit (only if the miner set
-    /// it). Never locks below 2,500 MHz. A GPU with its own `--mem-clock` / `mem_clock_mhz`
+    /// it). Never locks below 2,500 MHz. A GPU with its own `--mem-clock-mhz` / `mem_clock_mhz`
     /// keeps that setting. Needs root (a non-root user with CAP_SYS_ADMIN is refused by the
     /// driver), or the `[miner] power_save_on_cmd` / `power_save_off_cmd` hooks (for example
     /// LACT profiles) in the TOML config. Without hooks it arms only with `--preset efficiency`
@@ -435,7 +461,7 @@ struct MineArgs {
     /// Operand generation mode: `stock` (default) or `eco` (opt-in low-toggle clean operands).
     #[arg(long, value_enum)]
     operands: Option<OperandsArg>,
-    /// Explicit OQ-069 ack allowing `--operands eco` combined with `--core-voltage` or `-uv` profiles on GB202 (RTX 5090).
+    /// Explicit OQ-069 ack allowing `--operands eco` combined with `--undervolt` or `-uv` profiles on GB202 (RTX 5090).
     #[arg(long)]
     allow_eco_uv: bool,
 }
@@ -538,34 +564,39 @@ enum Commands {
         #[arg(long)]
         report: Option<PathBuf>,
         /// Optional NVML power limit in watts (0 = unchanged; RAII restored on exit).
-        #[arg(long)]
+        #[arg(long = "power-limit-w", alias = "power-limit", value_name = "W")]
         power_limit: Option<u32>,
         /// Optional NVML GPU core clock cap/lock in MHz (0 = unchanged; RAII restored on exit).
-        #[arg(long)]
+        #[arg(long = "core-clock-mhz", alias = "core-clock", value_name = "MHZ")]
         core_clock: Option<u32>,
-        /// Write --core-clock as a full lock (min = max) instead of a cap.
-        #[arg(long)]
+        /// Write --core-clock-mhz as a full lock (min = max) instead of a cap.
+        #[arg(long = "full-clock-lock", alias = "core-clock-lock")]
         core_clock_lock: bool,
         /// Optional NVML GPU core V/f clock offset in MHz (RAII restored on exit).
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(
+            long = "core-offset-mhz",
+            alias = "core-offset",
+            value_name = "MHZ",
+            allow_hyphen_values = true
+        )]
         core_offset: Option<i32>,
         /// Optional NVML locked memory clock in MHz (0 = unchanged; RAII restored on exit).
-        #[arg(long)]
+        #[arg(long = "mem-clock-mhz", alias = "mem-clock", value_name = "MHZ")]
         mem_clock: Option<u32>,
         /// Opt-in experimental core voltage (NVVDD) target in mV (650..=900; 0 = unchanged;
-        /// requires root + allowlisted driver + --core-clock --core-clock-lock).
-        #[arg(long)]
+        /// requires root + allowlisted driver + --core-clock-mhz --full-clock-lock).
+        #[arg(long = "undervolt", alias = "core-voltage", value_name = "MV")]
         core_voltage: Option<u32>,
-        /// Zero-write dry run for --core-voltage (runs structural checks and prints planned writes).
-        #[arg(long)]
+        /// Zero-write dry run for --undervolt (runs structural checks and prints planned writes).
+        #[arg(long = "undervolt-dry-run", alias = "core-voltage-dry-run")]
         core_voltage_dry_run: bool,
-        /// Voltage-offset calculation mode for --core-voltage (`auto` default = `curve` on GB202/GB203
+        /// Voltage-offset calculation mode for --undervolt (`auto` default = `curve` on GB202/GB203
         /// high-floor dies, `loaded` on GB206 low-floor dies; `loaded` forces deferred loaded-ref on all dies;
         /// `curve` forces runtime the runtime V/f curve V/F status curve).
         #[arg(long, value_enum, default_value_t = core_voltage::VoffMode::Auto)]
         voff_mode: core_voltage::VoffMode,
         /// Tested operating profile name (`max`, `balanced`, `efficiency`, `eco`, or `<name>-uv`).
-        /// Explicit flags (`--core-clock`, `--mem-clock`, `--m`, etc.) win field-by-field.
+        /// Explicit flags (`--core-clock-mhz`, `--mem-clock-mhz`, `--m`, etc.) win field-by-field.
         #[arg(long)]
         profile: Option<String>,
         /// Print the resolved profile/shape/clock/voltage plan and exit without touching any GPU.
@@ -574,7 +605,7 @@ enum Commands {
         /// Operand generation mode: `stock` (default) or `eco` (opt-in low-toggle clean operands).
         #[arg(long, value_enum, default_value_t = OperandsArg::Stock)]
         operands: OperandsArg,
-        /// Explicit OQ-069 ack allowing `--operands eco` combined with `--core-voltage` or `-uv` profiles on GB202 (RTX 5090).
+        /// Explicit OQ-069 ack allowing `--operands eco` combined with `--undervolt` or `-uv` profiles on GB202 (RTX 5090).
         #[arg(long)]
         allow_eco_uv: bool,
     },
@@ -624,28 +655,33 @@ enum Commands {
         #[arg(long)]
         json: bool,
         /// Optional NVML power limit in watts (0 = unchanged; RAII restored on exit).
-        #[arg(long)]
+        #[arg(long = "power-limit-w", alias = "power-limit", value_name = "W")]
         power_limit: Option<u32>,
         /// Optional NVML GPU core clock cap/lock in MHz (0 = unchanged; RAII restored on exit).
-        #[arg(long)]
+        #[arg(long = "core-clock-mhz", alias = "core-clock", value_name = "MHZ")]
         core_clock: Option<u32>,
-        /// Write --core-clock as a full lock (min = max) instead of a cap.
-        #[arg(long)]
+        /// Write --core-clock-mhz as a full lock (min = max) instead of a cap.
+        #[arg(long = "full-clock-lock", alias = "core-clock-lock")]
         core_clock_lock: bool,
         /// Optional NVML GPU core V/f clock offset in MHz (RAII restored on exit).
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(
+            long = "core-offset-mhz",
+            alias = "core-offset",
+            value_name = "MHZ",
+            allow_hyphen_values = true
+        )]
         core_offset: Option<i32>,
         /// Optional NVML locked memory clock in MHz (0 = unchanged; RAII restored on exit).
-        #[arg(long)]
+        #[arg(long = "mem-clock-mhz", alias = "mem-clock", value_name = "MHZ")]
         mem_clock: Option<u32>,
         /// Opt-in experimental core voltage (NVVDD) target in mV (650..=900; 0 = unchanged;
-        /// requires root + allowlisted driver + --core-clock --core-clock-lock).
-        #[arg(long)]
+        /// requires root + allowlisted driver + --core-clock-mhz --full-clock-lock).
+        #[arg(long = "undervolt", alias = "core-voltage", value_name = "MV")]
         core_voltage: Option<u32>,
-        /// Zero-write dry run for --core-voltage (runs structural checks and prints planned writes).
-        #[arg(long)]
+        /// Zero-write dry run for --undervolt (runs structural checks and prints planned writes).
+        #[arg(long = "undervolt-dry-run", alias = "core-voltage-dry-run")]
         core_voltage_dry_run: bool,
-        /// Voltage-offset calculation mode for --core-voltage (`auto` default = `curve` on GB202/GB203
+        /// Voltage-offset calculation mode for --undervolt (`auto` default = `curve` on GB202/GB203
         /// high-floor dies, `loaded` on GB206 low-floor dies; `loaded` forces deferred loaded-ref on all dies;
         /// `curve` forces runtime the runtime V/f curve V/F status curve).
         #[arg(long, value_enum, default_value_t = core_voltage::VoffMode::Auto)]
@@ -653,7 +689,7 @@ enum Commands {
         /// Operand generation mode: `stock` (default) or `eco` (opt-in low-toggle clean operands).
         #[arg(long, value_enum, default_value_t = OperandsArg::Stock)]
         operands: OperandsArg,
-        /// Explicit OQ-069 ack allowing `--operands eco` combined with `--core-voltage` on GB202 (RTX 5090).
+        /// Explicit OQ-069 ack allowing `--operands eco` combined with `--undervolt` on GB202 (RTX 5090).
         #[arg(long)]
         allow_eco_uv: bool,
     },
@@ -696,16 +732,37 @@ enum Commands {
         #[arg(long)]
         apply_clocks: bool,
         /// Comma-separated power limits in watts (requires --apply-clocks).
-        #[arg(long, value_delimiter = ',')]
+        #[arg(
+            long = "power-limits-w",
+            alias = "power-limits",
+            value_name = "W",
+            value_delimiter = ','
+        )]
         power_limits: Vec<u32>,
         /// Comma-separated locked max GPU core clocks in MHz (requires --apply-clocks).
-        #[arg(long, value_delimiter = ',')]
+        #[arg(
+            long = "core-clocks-mhz",
+            alias = "core-clocks",
+            value_name = "MHZ",
+            value_delimiter = ','
+        )]
         core_clocks: Vec<u32>,
         /// Comma-separated GPC VF core clock offsets in MHz (requires --apply-clocks; auto-backs off -30 MHz on B200 divergence).
-        #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
+        #[arg(
+            long = "core-offsets-mhz",
+            alias = "core-offsets",
+            value_name = "MHZ",
+            value_delimiter = ',',
+            allow_hyphen_values = true
+        )]
         core_offsets: Vec<i32>,
         /// Comma-separated memory clock locks in MHz (requires --apply-clocks; REFUSED if display is active).
-        #[arg(long, value_delimiter = ',')]
+        #[arg(
+            long = "mem-clocks-mhz",
+            alias = "mem-clocks",
+            value_name = "MHZ",
+            value_delimiter = ','
+        )]
         mem_clocks: Vec<u32>,
         /// Run closed-loop ascending +30 MHz V/f frontier search with J/TF knee anchor and permanent stability guardband.
         #[arg(long)]
@@ -741,7 +798,8 @@ enum Commands {
     /// Replay crash-recovery restore journals left by a killed `mine` / `autotune` (NVML offset,
     /// clock locks, power limit, LACT profile). Run by systemd `ExecStopPost=`.
     RestoreState,
-    /// Zero-write structural probe and diagnostics for opt-in `--core-voltage`.
+    /// Zero-write structural probe and diagnostics for opt-in `--undervolt`.
+    #[command(name = "undervolt", alias = "core-voltage")]
     CoreVoltage {
         #[command(subcommand)]
         cmd: CoreVoltageCommands,
@@ -785,6 +843,7 @@ enum CoreVoltageCommands {
         target_mv: Option<u32>,
     },
     /// Zero-write runtime V/F status curve dump (driver V/f curve) with optional curve-mode plan.
+    #[command(name = "curve", alias = "vf-status")]
     VfStatus {
         /// CUDA device index to inspect (ignored if --pci is provided).
         #[arg(long, default_value_t = 0)]
@@ -1312,7 +1371,7 @@ fn build_mine_config(
     };
     crate::config::validate_profile_vs_autotune(effective_profile.as_deref(), autotune_enabled)?;
 
-    // Opt-in `--core-voltage`: validate CLI/TOML values, resolve `--profile` per GPU (explicit
+    // Opt-in `--undervolt`: validate CLI/TOML values, resolve `--profile` per GPU (explicit
     // user values win field-by-field), then enforce TOML sticky ack, `--autotune` refusal, full
     // SM clock lock requirement, root privilege gate, and GB206 offset pre-check BEFORE any write.
     let cli_cv_per_gpu =
@@ -1421,7 +1480,7 @@ fn build_mine_config(
                         } else {
                             let info = get_device_info(*dev_idx).map_err(|e| {
                                 anyhow::anyhow!(
-                                    "GPU [{dev_idx}] (pci={pci}): failed to query device info for OQ-069 eco+voltage guard: {e:#}"
+                                    "GPU [{dev_idx}] (pci={pci}): failed to query device info for OQ-069 eco+undervolt guard: {e:#}"
                                 )
                             })?;
                             core_voltage::is_gb202_die(&info.name, Some(info.sm_count))
@@ -2440,7 +2499,7 @@ fn main() -> Result<()> {
             }
             if print_plan {
                 println!(
-                    "bench-pipeline plan (ZERO WRITES): sku={} profile={} shape={}x{}x{} swz={} lock={:?} (full={}) offset={:?} mem={:?} pl={:?} core_voltage_mv={:?}",
+                    "bench-pipeline plan (ZERO WRITES): sku={} profile={} shape={}x{}x{} swz={} lock={:?} (full={}) offset={:?} mem={:?} pl={:?} undervolt_mv={:?}",
                     sku.name,
                     profile.as_deref().unwrap_or("none"),
                     eff_m,
@@ -2505,7 +2564,7 @@ fn main() -> Result<()> {
                 // Design §3: mandatory post-apply Layer A + 0-ULP selftest before any bench result counts.
                 let rep = canary::run_selftest(device)?;
                 warn!(
-                    "[core-voltage][gpu={device} pci={canonical_pci}] post-apply selftest PASS (B200 0-ULP + Layer A {}/{} SMs + Layer B DMR)",
+                    "[undervolt][gpu={device} pci={canonical_pci}] post-apply selftest PASS (B200 0-ULP + Layer A {}/{} SMs + Layer B DMR)",
                     rep.layer_a_canary.raw.sms_tested, rep.layer_a_canary.raw.sm_count
                 );
             }
@@ -3027,7 +3086,7 @@ fn main() -> Result<()> {
                         &ov.tune_context(),
                     );
                     println!(
-                        "mine plan (ZERO WRITES): gpu={dev_idx} pci={pci} sku={} profile={} shape={}x{}x{} swz={} lock={:?} (full={}) offset={:?} mem={:?} pl={:?} core_voltage_mv={:?} outside_autotune_scope={:?}",
+                        "mine plan (ZERO WRITES): gpu={dev_idx} pci={pci} sku={} profile={} shape={}x{}x{} swz={} lock={:?} (full={}) offset={:?} mem={:?} pl={:?} undervolt_mv={:?} outside_autotune_scope={:?}",
                         sku.name,
                         ov.profile_name.as_deref().unwrap_or("none"),
                         m,
@@ -3346,11 +3405,11 @@ mod cli_tests {
             "fp8-miner",
             "autotune",
             "--efficiency",
-            "--power-limits",
+            "--power-limits-w",
             "400,450",
-            "--core-offsets",
+            "--core-offsets-mhz",
             "-30,0,150",
-            "--mem-clocks",
+            "--mem-clocks-mhz",
             "7001",
         ])
         .unwrap();
@@ -3486,11 +3545,11 @@ mod cli_tests {
             "40,100,100",
             "--max-temp-c",
             "78,84,84",
-            "--power-limit",
+            "--power-limit-w",
             "350,450,450",
-            "--core-clock",
+            "--core-clock-mhz",
             "1500,2400,2400",
-            "--mem-clock",
+            "--mem-clock-mhz",
             "0,7001,7001",
         ];
         #[cfg(feature = "dev-build")]
@@ -3717,7 +3776,7 @@ tls_insecure = true
             "--thermal-soak-secs",
             "30",
             "--save-vf-profile",
-            "--core-clocks",
+            "--core-clocks-mhz",
             "2100",
         ])
         .unwrap();
@@ -3747,9 +3806,9 @@ tls_insecure = true
             "fp8-miner",
             "mine",
             "--use-vf-profile",
-            "--core-clock",
+            "--core-clock-mhz",
             "1950",
-            "--core-offset",
+            "--core-offset-mhz",
             "300",
         ])
         .unwrap();
@@ -3770,13 +3829,13 @@ tls_insecure = true
 
         // Tune policy: without autotune a +600 MHz offset (with or without a core clock lock)
         // and a P5 memory lock are accepted and passed through unchanged, with no extra flag.
-        for extra in [&[][..], &["--core-clock", "2950"][..]] {
+        for extra in [&[][..], &["--core-clock-mhz", "2950"][..]] {
             let mut argv = vec![
                 "fp8-miner",
                 "mine",
-                "--core-offset",
+                "--core-offset-mhz",
                 "600",
-                "--mem-clock",
+                "--mem-clock-mhz",
                 "810",
             ];
             argv.extend_from_slice(extra);
@@ -3792,9 +3851,15 @@ tls_insecure = true
                 _ => panic!("expected Mine"),
             }
         }
-        match Cli::try_parse_from(["fp8-miner", "mine", "--autotune", "--core-offset", "600"])
-            .unwrap()
-            .command
+        match Cli::try_parse_from([
+            "fp8-miner",
+            "mine",
+            "--autotune",
+            "--core-offset-mhz",
+            "600",
+        ])
+        .unwrap()
+        .command
         {
             Commands::Mine(args) => {
                 let cfg = build_mine_config(args, &fake_devices_3()).unwrap();
@@ -3956,19 +4021,19 @@ tls_insecure = true
             }
         };
 
-        // 1. --autotune + --core-voltage must be refused (even in --core-voltage-dry-run).
+        // 1. --autotune + --undervolt must be refused (even in --undervolt-dry-run).
         let args = parse_mine(&[
             "fp8-miner",
             "mine",
             "--source",
             "sim",
             "--autotune",
-            "--core-clock",
+            "--core-clock-mhz",
             "2392",
-            "--core-clock-lock",
-            "--core-voltage",
+            "--full-clock-lock",
+            "--undervolt",
             "760",
-            "--core-voltage-dry-run",
+            "--undervolt-dry-run",
         ]);
         let err = format!("{:#}", build_mine_config(args, &detected).unwrap_err());
         assert!(
@@ -3976,21 +4041,21 @@ tls_insecure = true
             "expected autotune refusal, got: {err}"
         );
 
-        // 2. Missing --core-clock-lock (cap only) must be refused.
+        // 2. Missing --full-clock-lock (cap only) must be refused.
         let args = parse_mine(&[
             "fp8-miner",
             "mine",
             "--source",
             "sim",
-            "--core-clock",
+            "--core-clock-mhz",
             "2392",
-            "--core-voltage",
+            "--undervolt",
             "760",
-            "--core-voltage-dry-run",
+            "--undervolt-dry-run",
         ]);
         let err = format!("{:#}", build_mine_config(args, &detected).unwrap_err());
         assert!(
-            err.contains("--core-clock-lock"),
+            err.contains("--full-clock-lock"),
             "expected full-lock refusal, got: {err}"
         );
 
@@ -4000,12 +4065,12 @@ tls_insecure = true
             "mine",
             "--source",
             "sim",
-            "--core-clock",
+            "--core-clock-mhz",
             "2392",
-            "--core-clock-lock",
-            "--core-voltage",
+            "--full-clock-lock",
+            "--undervolt",
             "600",
-            "--core-voltage-dry-run",
+            "--undervolt-dry-run",
         ]);
         let err = format!("{:#}", build_mine_config(args, &detected).unwrap_err());
         assert!(
@@ -4013,18 +4078,18 @@ tls_insecure = true
             "expected range refusal, got: {err}"
         );
 
-        // 4. Valid --core-voltage + --core-clock-lock + --core-voltage-dry-run succeeds unprivileged.
+        // 4. Valid --undervolt + --full-clock-lock + --undervolt-dry-run succeeds unprivileged.
         let args = parse_mine(&[
             "fp8-miner",
             "mine",
             "--source",
             "sim",
-            "--core-clock",
+            "--core-clock-mhz",
             "2392",
-            "--core-clock-lock",
-            "--core-voltage",
+            "--full-clock-lock",
+            "--undervolt",
             "760",
-            "--core-voltage-dry-run",
+            "--undervolt-dry-run",
         ]);
         let cfg = build_mine_config(args, &detected).unwrap();
         assert_eq!(
@@ -4034,7 +4099,7 @@ tls_insecure = true
             Some(760)
         );
 
-        // 5. Subcommand `fp8-miner core-voltage probe --device 0 --target-mv 760` parses cleanly.
+        // 5. Subcommand `fp8-miner undervolt probe --device 0 --target-mv 760` parses cleanly.
         match Cli::try_parse_from([
             "fp8-miner",
             "core-voltage",
@@ -4112,7 +4177,7 @@ tls_insecure = true
         assert_eq!(ov.core_voltage_mv, None);
         assert_eq!(ov.profile_geometry.as_deref(), Some("efficiency"));
 
-        // 3. Explicit CLI flag (--mem-clock 810) wins over profile value.
+        // 3. Explicit CLI flag (--mem-clock-mhz 810) wins over profile value.
         let args = parse_mine(&[
             "fp8-miner",
             "mine",
@@ -4122,9 +4187,9 @@ tls_insecure = true
             rtx5070ti_str,
             "--profile",
             "balanced-uv",
-            "--mem-clock",
+            "--mem-clock-mhz",
             "810",
-            "--core-voltage-dry-run",
+            "--undervolt-dry-run",
         ]);
         let cfg = build_mine_config(args, &detected).unwrap();
         let ov = cfg.per_gpu_overrides.get(&0).unwrap();
@@ -4148,7 +4213,7 @@ tls_insecure = true
             assert!(err.contains("root"), "expected root refusal, got: {err}");
         }
 
-        // 5. TOML `[miner] profile = "balanced-uv"` requires `core_voltage_ack_sticky = true`,
+        // 5. TOML `[miner] profile = "balanced-uv"` requires `undervolt_ack_sticky = true`,
         //    and `[[gpus]]` entries override profile fields field-by-field.
         let tmp_dir = std::env::temp_dir().join(format!("fp8-b9-prof-{}", std::process::id()));
         std::fs::create_dir_all(&tmp_dir).unwrap();
@@ -4168,11 +4233,11 @@ tls_insecure = true
             "sim",
             "-c",
             unacked.to_str().unwrap(),
-            "--core-voltage-dry-run",
+            "--undervolt-dry-run",
         ]);
         let err = format!("{:#}", build_mine_config(args, &detected).unwrap_err());
         assert!(
-            err.contains("core_voltage_ack_sticky"),
+            err.contains("undervolt_ack_sticky"),
             "expected TOML ack refusal, got: {err}"
         );
 
@@ -4180,7 +4245,7 @@ tls_insecure = true
         std::fs::write(
             &acked,
             format!(
-                "[miner]\nsku_config = \"{}\"\nprofile = \"balanced-uv\"\ncore_voltage_ack_sticky = true\n\n[[gpus]]\npci_bus_id = \"00000000:01:00.0\"\nmem_clock_mhz = 810\n",
+                "[miner]\nsku_config = \"{}\"\nprofile = \"balanced-uv\"\nundervolt_ack_sticky = true\n\n[[gpus]]\npci_bus_id = \"00000000:01:00.0\"\nmem_clock_mhz = 810\n",
                 rtx5070ti_str
             ),
         )
@@ -4192,7 +4257,7 @@ tls_insecure = true
             "sim",
             "-c",
             acked.to_str().unwrap(),
-            "--core-voltage-dry-run",
+            "--undervolt-dry-run",
         ]);
         let cfg = build_mine_config(args, &detected).unwrap();
         let ov = cfg.per_gpu_overrides.get(&0).unwrap();
@@ -4309,7 +4374,7 @@ tls_insecure = true
             cfg_dir.join("rtx5090.toml").to_str().unwrap(),
             "--profile",
             "balanced-uv",
-            "--core-voltage-dry-run",
+            "--undervolt-dry-run",
         ]);
         let cfg_default = build_mine_config(default_args, &detected).unwrap();
         let ov_default = cfg_default.per_gpu_overrides.get(&0).unwrap();
@@ -4327,7 +4392,7 @@ tls_insecure = true
             "max-uv",
             "--voff-mode",
             "loaded",
-            "--core-voltage-dry-run",
+            "--undervolt-dry-run",
         ]);
         let cfg_loaded = build_mine_config(loaded_args, &detected).unwrap();
         let ov_loaded = cfg_loaded.per_gpu_overrides.get(&0).unwrap();
@@ -4343,7 +4408,7 @@ tls_insecure = true
             cfg_dir.join("rtx5060ti_8gb.toml").to_str().unwrap(),
             "--profile",
             "max-uv",
-            "--core-voltage-dry-run",
+            "--undervolt-dry-run",
         ]);
         let cfg_60 = build_mine_config(max60_uv_args, &detected).unwrap();
         let ov_60 = cfg_60.per_gpu_overrides.get(&0).unwrap();
@@ -4453,7 +4518,7 @@ tls_insecure = true
         let p5070 = rtx5070ti.to_str().unwrap();
         let p5060 = rtx5060ti.to_str().unwrap();
 
-        // 1. GB202 eco + --core-voltage -> REFUSED with OQ-069 & stock-voltage note (before any GPU write).
+        // 1. GB202 eco + --undervolt -> REFUSED with OQ-069 & stock-voltage note (before any GPU write).
         let err_cv = format!(
             "{:#}",
             build_mine_config(
@@ -4466,10 +4531,10 @@ tls_insecure = true
                     p5090,
                     "--operands",
                     "eco",
-                    "--core-clock",
+                    "--core-clock-mhz",
                     "1942",
-                    "--core-clock-lock",
-                    "--core-voltage",
+                    "--full-clock-lock",
+                    "--undervolt",
                     "775",
                     "--print-plan",
                 ]),
@@ -4510,7 +4575,7 @@ tls_insecure = true
             "expected stock voltage guidance, got: {err_uv}"
         );
 
-        // 3a. GB202 eco + --core-voltage + --allow-eco-uv -> ALLOWED.
+        // 3a. GB202 eco + --undervolt + --allow-eco-uv -> ALLOWED.
         let ok_ack_cv = build_mine_config(
             parse_mine(&[
                 "fp8-miner",
@@ -4521,10 +4586,10 @@ tls_insecure = true
                 p5090,
                 "--operands",
                 "eco",
-                "--core-clock",
+                "--core-clock-mhz",
                 "1942",
-                "--core-clock-lock",
-                "--core-voltage",
+                "--full-clock-lock",
+                "--undervolt",
                 "775",
                 "--allow-eco-uv",
                 "--print-plan",
@@ -4546,7 +4611,7 @@ tls_insecure = true
         std::fs::write(
             &tmp_ack,
             format!(
-                "operands = \"eco\"\nallow_eco_uv = true\n[miner]\nsource = \"sim\"\nsku_config = \"{}\"\nprofile = \"balanced-uv\"\ncore_voltage_ack_sticky = true\n",
+                "operands = \"eco\"\nallow_eco_uv = true\n[miner]\nsource = \"sim\"\nsku_config = \"{}\"\nprofile = \"balanced-uv\"\nundervolt_ack_sticky = true\n",
                 p5090
             ),
         )
@@ -4572,7 +4637,7 @@ tls_insecure = true
         );
         let _ = std::fs::remove_file(&tmp_ack);
 
-        // 4. GB202 eco at stock voltage (balanced stock profile + no --core-voltage) -> ALLOWED.
+        // 4. GB202 eco at stock voltage (balanced stock profile + no --undervolt) -> ALLOWED.
         let ok_stock_v = build_mine_config(
             parse_mine(&[
                 "fp8-miner",
@@ -4599,7 +4664,7 @@ tls_insecure = true
             None
         );
 
-        // 5a. GB203 (RTX 5070 Ti) eco + --core-voltage -> ALLOWED without ack.
+        // 5a. GB203 (RTX 5070 Ti) eco + --undervolt -> ALLOWED without ack.
         let ok_gb203 = build_mine_config(
             parse_mine(&[
                 "fp8-miner",
@@ -4626,7 +4691,7 @@ tls_insecure = true
             Some(760)
         );
 
-        // 5b. GB206 (RTX 5060 Ti) eco + --core-voltage -> ALLOWED without ack.
+        // 5b. GB206 (RTX 5060 Ti) eco + --undervolt -> ALLOWED without ack.
         let ok_gb206 = build_mine_config(
             parse_mine(&[
                 "fp8-miner",
@@ -4637,10 +4702,10 @@ tls_insecure = true
                 p5060,
                 "--operands",
                 "eco",
-                "--core-clock",
+                "--core-clock-mhz",
                 "1935",
-                "--core-clock-lock",
-                "--core-voltage",
+                "--full-clock-lock",
+                "--undervolt",
                 "760",
                 "--print-plan",
             ]),
@@ -4656,7 +4721,7 @@ tls_insecure = true
             Some(760)
         );
 
-        // 6. GB202 stock + --core-voltage / -uv profile -> UNCHANGED (allowed without ack).
+        // 6. GB202 stock + --undervolt / -uv profile -> UNCHANGED (allowed without ack).
         let ok_stock_uv = build_mine_config(
             parse_mine(&[
                 "fp8-miner",
@@ -4706,5 +4771,337 @@ tls_insecure = true
             Commands::Bench { allow_eco_uv, .. } => assert!(allow_eco_uv),
             _ => panic!("expected Bench"),
         }
+    }
+}
+
+/// 2026-12-13 flag renames: the new names are primary and shown in `--help`; the old names stay
+/// accepted as hidden aliases (CLI) and serde aliases (TOML).
+#[cfg(test)]
+mod flag_rename_tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    fn parse(argv: &[&str]) -> Cli {
+        match Cli::try_parse_from(argv) {
+            Ok(cli) => cli,
+            Err(e) => panic!("{argv:?} failed to parse: {e}"),
+        }
+    }
+
+    fn mine_args(argv: &[&str]) -> String {
+        match parse(argv).command {
+            Commands::Mine(a) => format!("{a:?}"),
+            _ => panic!("expected mine"),
+        }
+    }
+
+    /// `flag` appears in `text` as a whole flag (not as the prefix of a longer one).
+    fn has_flag(text: &str, flag: &str) -> bool {
+        text.match_indices(flag).any(|(i, _)| {
+            let next = text[i + flag.len()..].chars().next();
+            !matches!(next, Some(c) if c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+    }
+
+    const MINE_RENAMES: &[(&str, &str, &str)] = &[
+        ("--undervolt", "--core-voltage", "760"),
+        ("--core-offset-mhz", "--core-offset", "-50"),
+        ("--core-clock-mhz", "--core-clock", "1942"),
+        ("--mem-clock-mhz", "--mem-clock", "810"),
+        ("--power-limit-w", "--power-limit", "400"),
+    ];
+    const MINE_SWITCHES: &[(&str, &str)] = &[
+        ("--undervolt-dry-run", "--core-voltage-dry-run"),
+        ("--full-clock-lock", "--core-clock-lock"),
+    ];
+
+    #[test]
+    fn mine_new_and_old_flag_names_parse_to_the_same_args() {
+        let base = ["fp8-miner", "mine", "--source", "sim"];
+        for (new, old, val) in MINE_RENAMES {
+            let a = mine_args(&[&base[..], &[new, val]].concat());
+            let b = mine_args(&[&base[..], &[old, val]].concat());
+            assert_eq!(a, b, "{new} vs {old}");
+            assert_ne!(a, mine_args(&base), "{new} had no effect");
+        }
+        for (new, old) in MINE_SWITCHES {
+            let a = mine_args(&[&base[..], &[new]].concat());
+            let b = mine_args(&[&base[..], &[old]].concat());
+            assert_eq!(a, b, "{new} vs {old}");
+            assert_ne!(a, mine_args(&base), "{new} had no effect");
+        }
+    }
+
+    #[test]
+    fn bench_and_bench_pipeline_accept_new_and_old_names() {
+        for sub in ["bench", "bench-pipeline"] {
+            for use_new in [true, false] {
+                let n = |new: &'static str, old: &'static str| if use_new { new } else { old };
+                let mut argv = vec!["fp8-miner", sub];
+                if sub == "bench-pipeline" {
+                    argv.extend(["-c", "configs/rtx5090.toml"]);
+                }
+                argv.extend([
+                    n("--power-limit-w", "--power-limit"),
+                    "400",
+                    n("--core-clock-mhz", "--core-clock"),
+                    "1942",
+                    n("--full-clock-lock", "--core-clock-lock"),
+                    n("--core-offset-mhz", "--core-offset"),
+                    "-30",
+                    n("--mem-clock-mhz", "--mem-clock"),
+                    "810",
+                    n("--undervolt", "--core-voltage"),
+                    "760",
+                    n("--undervolt-dry-run", "--core-voltage-dry-run"),
+                    "--operands",
+                    "eco2",
+                    "--allow-eco-uv",
+                ]);
+                let got = match parse(&argv).command {
+                    Commands::Bench {
+                        power_limit,
+                        core_clock,
+                        core_clock_lock,
+                        core_offset,
+                        mem_clock,
+                        core_voltage,
+                        core_voltage_dry_run,
+                        operands,
+                        allow_eco_uv,
+                        ..
+                    }
+                    | Commands::BenchPipeline {
+                        power_limit,
+                        core_clock,
+                        core_clock_lock,
+                        core_offset,
+                        mem_clock,
+                        core_voltage,
+                        core_voltage_dry_run,
+                        operands,
+                        allow_eco_uv,
+                        ..
+                    } => (
+                        power_limit,
+                        core_clock,
+                        core_clock_lock,
+                        core_offset,
+                        mem_clock,
+                        core_voltage,
+                        core_voltage_dry_run,
+                        operands,
+                        allow_eco_uv,
+                    ),
+                    _ => panic!("expected {sub}"),
+                };
+                assert_eq!(
+                    got,
+                    (
+                        Some(400),
+                        Some(1942),
+                        true,
+                        Some(-30),
+                        Some(810),
+                        Some(760),
+                        true,
+                        OperandsArg::Eco2,
+                        true
+                    ),
+                    "{sub} new={use_new}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn autotune_sweep_flags_accept_new_and_old_names() {
+        for use_new in [true, false] {
+            let n = |new: &'static str, old: &'static str| if use_new { new } else { old };
+            let cli = parse(&[
+                "fp8-miner",
+                "autotune",
+                n("--power-limits-w", "--power-limits"),
+                "400,450",
+                n("--core-clocks-mhz", "--core-clocks"),
+                "1800,1942",
+                n("--core-offsets-mhz", "--core-offsets"),
+                "-30,0,60",
+                n("--mem-clocks-mhz", "--mem-clocks"),
+                "810,7001",
+            ]);
+            match cli.command {
+                Commands::Autotune {
+                    power_limits,
+                    core_clocks,
+                    core_offsets,
+                    mem_clocks,
+                    ..
+                } => {
+                    assert_eq!(power_limits, vec![400, 450]);
+                    assert_eq!(core_clocks, vec![1800, 1942]);
+                    assert_eq!(core_offsets, vec![-30, 0, 60]);
+                    assert_eq!(mem_clocks, vec![810, 7001]);
+                }
+                _ => panic!("expected autotune"),
+            }
+        }
+    }
+
+    #[test]
+    fn undervolt_subcommand_and_curve_accept_old_names() {
+        for (top, sub) in [
+            ("undervolt", "curve"),
+            ("core-voltage", "vf-status"),
+            ("undervolt", "vf-status"),
+            ("core-voltage", "curve"),
+        ] {
+            match parse(&["fp8-miner", top, sub, "--lock-mhz", "1942"]).command {
+                Commands::CoreVoltage {
+                    cmd: CoreVoltageCommands::VfStatus { lock_mhz, .. },
+                } => assert_eq!(lock_mhz, Some(1942)),
+                _ => panic!("{top} {sub}: expected the curve dump"),
+            }
+        }
+        for top in ["undervolt", "core-voltage"] {
+            match parse(&["fp8-miner", top, "probe", "--target-mv", "760"]).command {
+                Commands::CoreVoltage {
+                    cmd: CoreVoltageCommands::Probe { target_mv, .. },
+                } => assert_eq!(target_mv, Some(760)),
+                _ => panic!("{top} probe"),
+            }
+        }
+    }
+
+    #[test]
+    fn help_shows_only_the_new_names() {
+        let mut cmd = Cli::command();
+        let mut helps = vec![cmd.render_long_help().to_string()];
+        for sub in ["mine", "bench", "bench-pipeline", "autotune", "undervolt"] {
+            let sc = cmd
+                .find_subcommand_mut(sub)
+                .unwrap_or_else(|| panic!("no subcommand {sub}"));
+            helps.push(sc.render_long_help().to_string());
+            if sub == "undervolt" {
+                for inner in ["probe", "curve"] {
+                    let ic = sc.find_subcommand_mut(inner).unwrap();
+                    helps.push(ic.render_long_help().to_string());
+                }
+            }
+        }
+        let all = helps.join("\n");
+        for old in [
+            "--core-voltage",
+            "--core-voltage-dry-run",
+            "--core-offset",
+            "--core-clock",
+            "--mem-clock",
+            "--power-limit",
+            "--core-clock-lock",
+            "--core-offsets",
+            "--core-clocks",
+            "--mem-clocks",
+            "--power-limits",
+            "core-voltage",
+            "vf-status",
+        ] {
+            assert!(!has_flag(&all, old), "old name {old} shows in --help");
+        }
+        for new in [
+            "--undervolt",
+            "--undervolt-dry-run",
+            "--core-offset-mhz",
+            "--core-clock-mhz",
+            "--mem-clock-mhz",
+            "--power-limit-w",
+            "--full-clock-lock",
+            "--core-offsets-mhz",
+            "--core-clocks-mhz",
+            "--mem-clocks-mhz",
+            "--power-limits-w",
+            "--allow-eco-uv",
+            "eco2",
+        ] {
+            assert!(has_flag(&all, new), "new name {new} missing from --help");
+        }
+    }
+
+    #[test]
+    fn old_toml_keys_still_load_and_warn() {
+        let dir = std::env::temp_dir().join(format!("fp8_flag_rename_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = "operands = \"eco2\"\nallow_eco_uv = true\n\
+                   [miner]\nsource = \"sim\"\ncore_voltage_mv = 760\ncore_voltage_ack_sticky = true\n\
+                   operands = \"eco\"\nallow_eco_uv = true\n\
+                   [[gpus]]\ndevice = 0\ncore_clock_mhz = 1942\ncore_clock_lock = true\ncore_voltage_mv = 740\n";
+        let new = "operands = \"eco2\"\nallow_eco_uv = true\n\
+                   [miner]\nsource = \"sim\"\nundervolt_mv = 760\nundervolt_ack_sticky = true\n\
+                   operands = \"eco\"\nallow_eco_uv = true\n\
+                   [[gpus]]\ndevice = 0\ncore_clock_mhz = 1942\nfull_clock_lock = true\nundervolt_mv = 740\n";
+        let load = |name: &str, body: &str| -> MinerConfigFile {
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            match load_config_auto(&p).unwrap() {
+                LoadedConfig::Unified(c) => c,
+                LoadedConfig::LegacySkuPath(_) => panic!("expected a unified config"),
+            }
+        };
+        let (o, n) = (load("old.toml", old), load("new.toml", new));
+        for c in [&o, &n] {
+            assert_eq!(c.allow_eco_uv, Some(true));
+            assert_eq!(c.miner.allow_eco_uv, Some(true));
+            assert_eq!(c.miner.core_voltage_mv, Some(760));
+            assert_eq!(c.miner.core_voltage_ack_sticky, Some(true));
+            assert_eq!(c.gpus[0].core_clock_lock, Some(true));
+            assert_eq!(c.gpus[0].core_voltage_mv, Some(740));
+        }
+        assert_eq!(
+            o.operands
+                .as_deref()
+                .unwrap()
+                .parse::<fp8_protocol::OperandMode>()
+                .unwrap(),
+            n.operands
+                .as_deref()
+                .unwrap()
+                .parse::<fp8_protocol::OperandMode>()
+                .unwrap()
+        );
+        assert_eq!(
+            o.miner
+                .operands
+                .as_deref()
+                .unwrap()
+                .parse::<fp8_protocol::OperandMode>()
+                .unwrap(),
+            fp8_protocol::OperandMode::Eco
+        );
+
+        let notes = |body: &str| config::deprecated_toml_keys(&toml::from_str(body).unwrap());
+        let old_notes = notes(old);
+        for key in [
+            "core_voltage_mv",
+            "core_voltage_ack_sticky",
+            "core_clock_lock",
+        ] {
+            assert!(
+                old_notes.iter().any(|n| n.contains(key)),
+                "no deprecation note for {key}: {old_notes:?}"
+            );
+        }
+        assert!(notes(new).is_empty(), "{:?}", notes(new));
+        // Saving writes the new names.
+        let saved = toml::to_string(&o).unwrap();
+        for key in ["undervolt_mv", "undervolt_ack_sticky", "full_clock_lock"] {
+            assert!(saved.contains(key), "{key} missing from {saved}");
+        }
+        for key in [
+            "core_voltage_mv",
+            "core_voltage_ack_sticky",
+            "core_clock_lock",
+        ] {
+            assert!(!saved.contains(key), "{key} still written: {saved}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

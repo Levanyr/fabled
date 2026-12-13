@@ -9,7 +9,7 @@ StartLimitBurst=5
 Type=simple
 WorkingDirectory=/etc/fp8-miner
 Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
-# Drop privileges when NVML --power-limit / --core-clock / --mem-clock are not used:
+# Drop privileges when NVML --power-limit-w / --core-clock-mhz / --mem-clock-mhz are not used:
 # User=fp8-miner
 # Group=fp8-miner
 # SupplementaryGroups=video render

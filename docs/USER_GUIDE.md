@@ -203,7 +203,7 @@ max_temp_c = 84.0          # linear derate starts at max_temp_c - 8 C
 # Without autotune these are applied exactly as written (no limits, no clamps):
 # power_limit_w = 450
 # core_clock_mhz = 2100
-# core_clock_lock = true   # write core_clock_mhz as a full lock (min = max), not a cap
+# full_clock_lock = true   # write core_clock_mhz as a full lock (min = max), not a cap
 # core_offset_mhz = 600
 # mem_clock_mhz = 7001
 ```
@@ -274,11 +274,11 @@ Measured on the portable `v1.0.0-rc.1` RC binary (`8440332`, CUDA 12.9.1 + CUDA 
 *\* Short soak only (`< 10 min`) in `v1.0.0-rc.1`. Portable CUDA 12.9.1 + CUDA 13.4 sidecar matches native CUDA 13.4 within `-0.27 % TH/s` / `-0.04 % TH/W` on RTX 5090 `balanced`.*
 
 **Shape at memory 810 on other cards (2026-12-05, s11, internal test notes).** With no SKU config
-file, `mine` follows the memory clock the card actually runs, whoever set it (a profile, `--mem-clock`, autotune, LACT,
+file, `mine` follows the memory clock the card actually runs, whoever set it (a profile, `--mem-clock-mhz`, autotune, LACT,
 Afterburner, HiveOS); it never changes a clock. At or below `2,000 MHz` it mines the L2-fit shape of that card, at
 `2,500 MHz` and above the default shape; in between it keeps the current one. The clock is sampled while mining
 (every 15 s, two samples in a row, at least 60 s between switches) and a switch rebuilds the pipeline once, with a
-`Shape: memory at ... ->` log line. A `--mem-clock` at or below `2,000` starts on the L2-fit shape directly.
+`Shape: memory at ... ->` log line. A `--mem-clock-mhz` at or below `2,000` starts on the L2-fit shape directly.
 
 | Card | L2-fit shape (memory 810) | s11 vs the previous 810 shape |
 |---|---|---|
@@ -310,7 +310,7 @@ Balanced on GPU 0 as root:
 [[gpus]]
 device = 0
 core_clock_mhz = 1942
-core_clock_lock = true     # full lock: memory below P1 needs it (OQ-027)
+full_clock_lock = true     # full lock: memory below P1 needs it (OQ-027)
 mem_clock_mhz = 810
 core_offset_mhz = 900      # measured on one RTX 5090; check your card (autotune --vf-frontier --widen)
 ```
@@ -348,7 +348,7 @@ On consumer Blackwell (`GB202`), locking memory P-states directly scales the phy
 ### `--power-save` (display-off P3)
 
 `--power-save` (TOML `[miner].power_save = true`) holds a GPU's GDDR7 clock at `P3` while its
-display is off and gives `P1` back as soon as it is not. With a miner-applied `--core-clock`, the direct NVML
+display is off and gives `P1` back as soon as it is not. With a miner-applied `--core-clock-mhz`, the direct NVML
 route holds that clock as a full lock (min = max) while `P3` is held and returns it to a cap on
 release, which avoids the L2 drop (update 2026-11-30, see above; the 2026-11-28 table below was
 measured with caps). Under a cap `P3` only pays at about `1,717 MHz` on an RTX 5090; at
@@ -386,7 +386,7 @@ uncapped: `-18.6 %` TH/s and `-24 %` TH/W). At `~1,717 MHz` `P3` passes (`+1.9-2
 holds; otherwise the GPU shows `power_save_state = refused` for the run, with one log line and
 the reason in `power_save_reason`:
 - `--preset efficiency` (or `[miner].preset = "efficiency"`) is in effect, or
-- a core clock is set (`--core-clock` / `core_clock_mhz`, with or without `--core-clock-lock`,
+- a core clock is set (`--core-clock-mhz` / `core_clock_mhz`, with or without `--full-clock-lock`,
   or a saved autotune profile) and the GPU mines an L2-resident shape (every preset on the
   RTX 5090 without a SKU config file, `--preset efficiency` on the other cards), at any preset.
   The direct route holds that clock as a full lock while `P3` is held, which is where `P3` was
@@ -575,10 +575,10 @@ sudo ./target/release/fp8-miner \
 
 Each tested SKU file in `configs/` (`rtx5090.toml`, `rtx5070ti.toml`, `rtx5060ti_8gb.toml`, `rtx5060ti_16gb.toml`) carries a `[[profiles]]` table selectable via `fp8-miner mine --profile <name>` (or `[miner] profile = "<name>"` in `fp8-miner.toml`), and on `bench-pipeline --profile <name>`:
 
-- **Stock vs. `-uv`:** `<name>` (`max`, `balanced`, `efficiency`, `eco`) applies the tested clocks, offset, memory clock, shape, and optional power limit at **stock voltage** (zero voltage writes). Appending `-uv` (e.g. `--profile balanced-uv`) opts into the tested `undervolt_mv` and goes through **every** `--core-voltage` gate: root (`euid == 0`), exact driver allowlist (`620.70.06`), full SM clock lock, TOML `core_voltage_ack_sticky = true` (when configured in TOML), `--autotune` refusal, the GB206 offset guard, and the post-apply 0-ULP + Layer A/B selftest.
-- **Per-GPU resolution & precedence:** In multi-GPU rigs, `--profile` resolves per GPU from its own SKU table (cards without a profile table — RTX 5080 / RTX 5070 — mine with no tune and log a note; `-uv` on a stock-only entry such as 5060 Ti `max-uv` mines at stock voltage with a note). Explicit user flags (`--core-clock`, `--mem-clock`, `--power-limit`, `--core-offset`, `--core-voltage`, or `[[gpus]]` entries) always win field-by-field and are logged at startup. `--profile` is refused with `--autotune` in v1.
-- **Universal deferred loaded-reference apply (`OQ-061`):** On all Blackwell GPUs using `--core-voltage` (GB202, GB203, and GB206), the miner runs a `15 s` stock-voltage mining warm-up followed by a `5 s` 5 Hz loaded voltage/clock sample before computing and applying the voltage shift. This prevents cold-start deep-idle voltage reads from under-shifting the curve and clipping SM clocks.
-- **RTX 5060 Ti (GB206) rule:** Always uses `core_offset_mhz = 0` with `--core-voltage` (any configured, live NVML, or LACT V/f curve offset is refused before any write; `OQ-054`). `rtx5060ti_16gb.toml` ships the same profiles (measured on 8 GB cards).
+- **Stock vs. `-uv`:** `<name>` (`max`, `balanced`, `efficiency`, `eco`) applies the tested clocks, offset, memory clock, shape, and optional power limit at **stock voltage** (zero voltage writes). Appending `-uv` (e.g. `--profile balanced-uv`) opts into the tested `undervolt_mv` and goes through **every** `--undervolt` gate: root (`euid == 0`), exact driver allowlist (`620.70.06`), full SM clock lock, TOML `undervolt_ack_sticky = true` (when configured in TOML), `--autotune` refusal, the GB206 offset guard, and the post-apply 0-ULP + Layer A/B selftest.
+- **Per-GPU resolution & precedence:** In multi-GPU rigs, `--profile` resolves per GPU from its own SKU table (cards without a profile table — RTX 5080 / RTX 5070 — mine with no tune and log a note; `-uv` on a stock-only entry such as 5060 Ti `max-uv` mines at stock voltage with a note). Explicit user flags (`--core-clock-mhz`, `--mem-clock-mhz`, `--power-limit-w`, `--core-offset-mhz`, `--undervolt`, or `[[gpus]]` entries) always win field-by-field and are logged at startup. `--profile` is refused with `--autotune` in v1.
+- **Universal deferred loaded-reference apply (`OQ-061`):** On all Blackwell GPUs using `--undervolt` (GB202, GB203, and GB206), the miner runs a `15 s` stock-voltage mining warm-up followed by a `5 s` 5 Hz loaded voltage/clock sample before computing and applying the voltage shift. This prevents cold-start deep-idle voltage reads from under-shifting the curve and clipping SM clocks.
+- **RTX 5060 Ti (GB206) rule:** Always uses `core_offset_mhz = 0` with `--undervolt` (any configured, live NVML, or LACT V/f curve offset is refused before any write; `OQ-054`). `rtx5060ti_16gb.toml` ships the same profiles (measured on 8 GB cards).
 
 **RTX 5090** (`configs/rtx5090.toml`, shape `3840×13056×4096` swz `6`, mem `810`, full SM lock, PL unset; `v1.0.0-rc.1` mirrored ABBA):
 
@@ -615,29 +615,29 @@ fp8-miner mine --profile balanced -o stratum+ssl://pool.peryn.ai:3443 -u WALLET.
 sudo fp8-miner mine --profile balanced-uv -o stratum+ssl://pool.peryn.ai:3443 -u WALLET.rig01
 ```
 
-### Experimental Core Voltage Control (`--core-voltage`)
+### Experimental Core Voltage Control (`--undervolt`)
 
-`--core-voltage <mV>` (range `650..=900`, `0` = unchanged; scalar or comma-separated per GPU) is a strictly **opt-in**, experimental NVVDD core-voltage control (undocumented NVIDIA driver controls) for Blackwell GPUs. It is **never** enabled by default and is **refused together with `--autotune`**.
+`--undervolt <mV>` (range `650..=900`, `0` = unchanged; scalar or comma-separated per GPU) is a strictly **opt-in**, experimental NVVDD core-voltage control (undocumented NVIDIA driver controls) for Blackwell GPUs. It is **never** enabled by default and is **refused together with `--autotune`**.
 
 - **Requirements & guardrails:**
-  - **Root required (`geteuid() == 0`)** for live writes. A non-root service holding `CAP_SYS_ADMIN` (for example under systemd `AmbientCapabilities=CAP_SYS_ADMIN` with `NoNewPrivileges=yes` and `ProtectSystem=strict`) can apply NVML clock, offset, and power-limit locks, but `--core-voltage` writes and `restore-state` voltage replay strictly require `geteuid() == 0` and refuse cleanly when non-root even if `CAP_SYS_ADMIN` is held. Use `--core-voltage-dry-run` or `core-voltage probe` unprivileged.
+  - **Root required (`geteuid() == 0`)** for live writes. A non-root service holding `CAP_SYS_ADMIN` (for example under systemd `AmbientCapabilities=CAP_SYS_ADMIN` with `NoNewPrivileges=yes` and `ProtectSystem=strict`) can apply NVML clock, offset, and power-limit locks, but `--undervolt` writes and `restore-state` voltage replay strictly require `geteuid() == 0` and refuse cleanly when non-root even if `CAP_SYS_ADMIN` is held. Use `--undervolt-dry-run` or `undervolt probe` unprivileged.
   - **Exact driver allowlist (fail-closed, no override):** only exact allowlisted Linux drivers (`620.70.06` in v1) are accepted. Any other driver version is refused before any write.
-  - **Full SM clock lock required:** `--core-clock <MHz> --core-clock-lock` (or TOML `core_clock_mhz` + `core_clock_lock = true`) must be set on every GPU using `--core-voltage`.
+  - **Full SM clock lock required:** `--core-clock-mhz <MHz> --full-clock-lock` (or TOML `core_clock_mhz` + `full_clock_lock = true`) must be set on every GPU using `--undervolt`.
   - **No VFE writes & universal deferred loaded-reference apply (`OQ-061`):** only the rail floor and rail cap limits and a V/f-curve voltage shift are written; VFE table entries are never written. On every Blackwell GPU (GB202, GB203, and GB206), `mine` runs a `15 s` stock-voltage warm-up + `5 s` 5 Hz loaded voltage sample before writing the shift, preventing cold-start deep-idle reads from under-shifting the curve.
-  - **TOML double opt-in:** setting `core_voltage_mv` in `fp8-miner.toml` requires `[miner] core_voltage_ack_sticky = true`.
+  - **TOML double opt-in:** setting `undervolt_mv` in `fp8-miner.toml` requires `[miner] undervolt_ack_sticky = true`.
   - **Sticky until reboot if killed:** voltage limits persist in the driver if the process is terminated with `SIGKILL`. Before the first write, the miner persists the pre-write values in `pending_restore_<pci>.json`. Run `sudo fp8-miner restore-state` (or systemd `ExecStopPost=`) to restore after a crash; if readback verification fails on restore, a **reboot is recommended**.
-  - **Mandatory post-apply verification & SDC escalation:** after applying voltage, the miner runs a full 0-ULP + Layer A all-SM + Layer B DMR selftest before mining or benchmarking; any SDC canary fault while `--core-voltage` is active quarantines the GPU and restores stock voltage and clocks immediately.
-  - **Do not externally unlock SM clocks while mining undervolted (`OQ-059`):** never run `nvidia-smi -rgc` (or switch memory locks) externally while `--core-voltage` / `--profile *-uv` is active with a high core offset or `810 MHz` memory lock — removing the SM lock instantaneously lets the GPU uncap its clock while starved at the undervolted NVVDD ceiling, which can trigger Xid 62 / PF FLR. Always stop the miner cleanly (`SIGINT`/`SIGTERM`) so OQ-043 zeroes the offset and restores stock voltage before releasing the SM lock.
-  - **RTX 5060 Ti (GB206) — offset 0 required with `--core-voltage`:** on low-floor dies whose stock rail floor is below `800 mV` (RTX 5060 Ti: `635–655 mV`), voltage limits do not hold the rail against a positive core offset or a LACT per-point V/f curve (`OQ-054`). The miner refuses `--core-voltage` before any GPU write if a positive core offset is configured, if a positive live NVML offset is already active on the card (or cannot be read), or if LACT has an active/unknown per-point V/f curve (even with `--override-external-vf`). Always use `--core-offset 0` and a flat LACT profile (such as `Default`) on the RTX 5060 Ti. On GB202/GB203 cards (RTX 5090 / RTX 5070 Ti, stock floor `800 mV`), positive core offsets remain allowed with `--core-voltage`.
+  - **Mandatory post-apply verification & SDC escalation:** after applying voltage, the miner runs a full 0-ULP + Layer A all-SM + Layer B DMR selftest before mining or benchmarking; any SDC canary fault while `--undervolt` is active quarantines the GPU and restores stock voltage and clocks immediately.
+  - **Do not externally unlock SM clocks while mining undervolted (`OQ-059`):** never run `nvidia-smi -rgc` (or switch memory locks) externally while `--undervolt` / `--profile *-uv` is active with a high core offset or `810 MHz` memory lock — removing the SM lock instantaneously lets the GPU uncap its clock while starved at the undervolted NVVDD ceiling, which can trigger Xid 62 / PF FLR. Always stop the miner cleanly (`SIGINT`/`SIGTERM`) so OQ-043 zeroes the offset and restores stock voltage before releasing the SM lock.
+  - **RTX 5060 Ti (GB206) — offset 0 required with `--undervolt`:** on low-floor dies whose stock rail floor is below `800 mV` (RTX 5060 Ti: `635–655 mV`), voltage limits do not hold the rail against a positive core offset or a LACT per-point V/f curve (`OQ-054`). The miner refuses `--undervolt` before any GPU write if a positive core offset is configured, if a positive live NVML offset is already active on the card (or cannot be read), or if LACT has an active/unknown per-point V/f curve (even with `--override-external-vf`). Always use `--core-offset-mhz 0` and a flat LACT profile (such as `Default`) on the RTX 5060 Ti. On GB202/GB203 cards (RTX 5090 / RTX 5070 Ti, stock floor `800 mV`), positive core offsets remain allowed with `--undervolt`.
 
 - **Zero-write dry run (works unprivileged, safe on any GPU):**
 
 ```bash
 # Standalone read-only structural probe (prints driver allowlist status, rail floor / cap / curve-shift readback, and planned writes):
-fp8-miner core-voltage probe --device 0 --target-mv 760
+fp8-miner undervolt probe --device 0 --target-mv 760
 
 # Or dry-run a full mine / bench-pipeline command with zero hardware writes:
-fp8-miner mine -d 0 --core-clock 2392 --core-clock-lock --core-voltage 760 --core-voltage-dry-run --source sim
+fp8-miner mine -d 0 --core-clock-mhz 2392 --full-clock-lock --undervolt 760 --undervolt-dry-run --source sim
 ```
 
 ---
@@ -659,7 +659,7 @@ Passing `-o/--pool` or `-c/--config` directly routes implicitly to `fp8-miner mi
 | `fp8-miner bench-gemm [--sweep]` | Benchmark raw `sm_120a` `QMMA.SF` kernel against `cuBLASLt` FP8 baseline. |
 | `fp8-miner bench-prover` | Benchmark local CPU Plonky2 v4 ZK proving latency on a live GPU hit. |
 | `fp8-miner restore-state` | Replay crash-recovery restore journals (`pending_restore_<pci>.json`, including voltage & NVML clocks). |
-| `fp8-miner core-voltage probe [--device N] [--target-mv MV]` | Zero-write read-only probe of core voltage controls and planned writes (works unprivileged). |
+| `fp8-miner undervolt probe [--device N] [--target-mv MV]` | Zero-write read-only probe of core voltage controls and planned writes (works unprivileged). |
 
 ### `mine` Flags Reference
 
@@ -678,16 +678,18 @@ Passing `-o/--pool` or `-c/--config` directly routes implicitly to `fp8-miner mi
 | `--yield-ms <MS[,...]>` | preset | Inter-burst host sleep in ms — scalar or per-GPU CSV (`0` on headless rigs). |
 | `--yield-on-load` | off | Keep the 2-deep zero-bubble burst queue and apply `--yield-ms` only while the watchdog sees other GPU load (another GPU app, VRAM pressure, or another process above 2 % utilization; unknown counts as load). TOML `[miner].yield_on_load`. |
 | `--max-temp-c <C[,...]>` | `84` | Thermal ceiling in °C — scalar or per-GPU CSV (derates from `T - 8°C`, pauses at `T`, resumes at `T - 6°C`). |
-| `--power-limit <W[,...]>` | — | Optional per-GPU NVML power limit in watts (`0` = unchanged; RAII restored). |
-| `--core-clock <MHZ[,...]>` | — | Optional per-GPU NVML max locked core clock in MHz (`0` = unchanged; RAII restored). Written as a cap (`210..=MHZ`) unless `--core-clock-lock`; autotune writes it as a full lock under a memory lock. |
-| `--core-clock-lock` | off | Write `--core-clock` as a full lock (min = max) on every GPU (TOML per GPU: `core_clock_lock = true`). Use it with a memory lock: memory locked without a full SM lock drops the L2 clock (OQ-027). The RTX 5090 operating points in §6 use it. |
-| `--core-offset <MHZ[,...]>` | — | Optional per-GPU NVML core V/f offset in MHz, applied as set (precedence: `CLI > [[gpus]] > vf_<pci>.toml[preset]`; capped at `+210 MHz` only with `--autotune`). |
-| `--mem-clock <MHZ[,...]>` | — | Optional per-GPU NVML locked memory clock in MHz, applied as set (`0` = unchanged; with `--autotune`, `< 2500 MHz` and display-active GPUs are skipped). Written before the SM clock lock and the core offset, at core offset `0` (an offset already on the GPU is set to `0` and put back); not applied if that offset cannot be read (OQ-032). On exit: offset `0`, SM cap, memory reset, SM release, offset back. |
-| `--core-voltage <MV[,...]>` | — | Opt-in experimental NVVDD core voltage target (`650..=900` mV, `0` = unchanged). Root + allowlisted driver (`620.70.06`) + `--core-clock-lock` required; refused with `--autotune`; zero VFE writes; sticky until `restore-state` or reboot if `SIGKILL`ed. |
-| `--core-voltage-dry-run` | `false` | Zero-write dry run for `--core-voltage`: runs all structural checks and prints planned voltage writes without writing anything (works unprivileged). |
+| `--power-limit-w <W[,...]>` | — | Optional per-GPU NVML power limit in watts (`0` = unchanged; RAII restored). |
+| `--core-clock-mhz <MHZ[,...]>` | — | Optional per-GPU NVML max locked core clock in MHz (`0` = unchanged; RAII restored). Written as a cap (`210..=MHZ`) unless `--full-clock-lock`; autotune writes it as a full lock under a memory lock. |
+| `--full-clock-lock` | off | Write `--core-clock-mhz` as a full lock (min = max) on every GPU (TOML per GPU: `full_clock_lock = true`). Use it with a memory lock: memory locked without a full SM lock drops the L2 clock (OQ-027). The RTX 5090 operating points in §6 use it. |
+| `--core-offset-mhz <MHZ[,...]>` | — | Optional per-GPU NVML core V/f offset in MHz, applied as set (precedence: `CLI > [[gpus]] > vf_<pci>.toml[preset]`; capped at `+210 MHz` only with `--autotune`). |
+| `--mem-clock-mhz <MHZ[,...]>` | — | Optional per-GPU NVML locked memory clock in MHz, applied as set (`0` = unchanged; with `--autotune`, `< 2500 MHz` and display-active GPUs are skipped). Written before the SM clock lock and the core offset, at core offset `0` (an offset already on the GPU is set to `0` and put back); not applied if that offset cannot be read (OQ-032). On exit: offset `0`, SM cap, memory reset, SM release, offset back. |
+| `--undervolt <MV[,...]>` | — | Opt-in experimental NVVDD core voltage target (`650..=900` mV, `0` = unchanged). Root + allowlisted driver (`620.70.06`) + `--full-clock-lock` required; refused with `--autotune`; zero VFE writes; sticky until `restore-state` or reboot if `SIGKILL`ed. |
+| `--undervolt-dry-run` | `false` | Zero-write dry run for `--undervolt`: runs all structural checks and prints planned voltage writes without writing anything (works unprivileged). |
 | `--profile <NAME[-uv]>` | — | Select a tested per-GPU operating profile (`max`, `balanced`, `efficiency`, `eco`, or `<name>-uv` for opt-in undervolt). Resolved from each GPU's SKU table; explicit flags win field-by-field; refused with `--autotune`. |
+| `--operands <stock\|eco\|eco1\|eco2>` | `stock` | Operand generation mode. `eco` picks the best measured low-toggle clean layout for the die (`eco2` on RTX 5070 Ti / 5060 Ti class, `eco1` on RTX 5090). TOML `operands = "eco"` (top level or `[miner]`). |
+| `--allow-eco-uv` | `false` | Explicit OQ-069 ack allowing `--operands eco` with `--undervolt` or a `-uv` profile on an RTX 5090 (TOML `allow_eco_uv = true`). |
 | `--print-plan` | `false` | Print the resolved per-GPU operating plan (profile, shape, clocks, voltage) and exit without touching any GPU hardware. |
-| `--power-save` | `false` | Opt-in power saving (alias `--auto-p3`, TOML `[miner].power_save`). Holds the GDDR7 clock at `P3` (the supported clock nearest half speed, `7,001 MHz` on an RTX 5090) once that GPU's display has been off for `8 s`, and releases it within about `1-2 s` of the display being on or its state unknown. Never locks below `2,500 MHz`. A GPU with its own `--mem-clock` / `mem_clock_mhz` keeps that setting. Works with or without `--autotune`. Direct NVML needs root (non-root with `CAP_SYS_ADMIN` is refused) and arms only with `--preset efficiency`, a core clock on an L2-resident shape (any preset; held as a full lock while `P3` is held), or a core clock lock at or below the saved `[xbar]` knee (otherwise `power_save_state = refused`); it also releases `P3` and refuses if the measured SM clock is above the `P3` ceiling (that core clock plus 15 MHz when armed on an L2-resident shape, else the saved knee, else `1,800 MHz`) after the lock or for `10 s` while held; on a LACT desktop use the `power_save_on_cmd` / `power_save_off_cmd` hooks instead (not restricted). See [`--power-save`](#--power-save-display-off-p3) in §6. |
+| `--power-save` | `false` | Opt-in power saving (alias `--auto-p3`, TOML `[miner].power_save`). Holds the GDDR7 clock at `P3` (the supported clock nearest half speed, `7,001 MHz` on an RTX 5090) once that GPU's display has been off for `8 s`, and releases it within about `1-2 s` of the display being on or its state unknown. Never locks below `2,500 MHz`. A GPU with its own `--mem-clock-mhz` / `mem_clock_mhz` keeps that setting. Works with or without `--autotune`. Direct NVML needs root (non-root with `CAP_SYS_ADMIN` is refused) and arms only with `--preset efficiency`, a core clock on an L2-resident shape (any preset; held as a full lock while `P3` is held), or a core clock lock at or below the saved `[xbar]` knee (otherwise `power_save_state = refused`); it also releases `P3` and refuses if the measured SM clock is above the `P3` ceiling (that core clock plus 15 MHz when armed on an L2-resident shape, else the saved knee, else `1,800 MHz`) after the lock or for `10 s` while held; on a LACT desktop use the `power_save_on_cmd` / `power_save_off_cmd` hooks instead (not restricted). See [`--power-save`](#--power-save-display-off-p3) in §6. |
 | `--autotune` | `false` | Opt in to autotune's scope: load per-GPU `vf_<pci>.toml` v2 (UUID-checked, preset-matched, thermal V/f derated, startup Layer A canary), closed-loop SDC V/f backoff, and autotune's limits. `--use-vf-profile` is the old name. |
 | `--vf-backoff-floor <MHZ>` | `0` | Minimum core clock offset floor (MHz) for automatic closed-loop `-15 MHz` SDC backoff. |
 | `--gpu-fault-policy <isolate\|exit-fatal>` | `isolate` (`>1` GPU) | Single-GPU sticky/SDC fault policy: quarantine one card on multi-GPU rigs or exit `42` immediately. |
@@ -706,6 +708,23 @@ Passing `-o/--pool` or `-c/--config` directly routes implicitly to `fp8-miner mi
 | `--sdc-canary-mins <MINS>` | `10` | Periodic Layer B live-arena DMR canary interval (Layer A runs every `90s`). `0` disables both periodic layers (Layer A and Layer B). |
 | `--stale-heartbeat-secs <SECS>` | `30` | Watchdog deadlocked-worker threshold before Stage-1 reset / Tier-2 exit `42`. |
 | `--log-interval-secs <SECS>` | `30` | Periodic console statistics table interval (`0` disables). |
+
+### Renamed flags and keys (2026-12-13)
+
+The old names still work as hidden aliases, so existing scripts and configs keep running; the
+miner prints one warning per old TOML key at load. New configs and docs use the new names.
+
+| New name | Old name |
+|---|---|
+| `--undervolt <MV>` / TOML `undervolt_mv` | `--core-voltage` / `core_voltage_mv` |
+| `--undervolt-dry-run` | `--core-voltage-dry-run` |
+| TOML `[miner] undervolt_ack_sticky` | `core_voltage_ack_sticky` |
+| `fp8-miner undervolt probe` / `undervolt curve` | `fp8-miner core-voltage probe` / `core-voltage vf-status` |
+| `--core-offset-mhz`, `--core-clock-mhz`, `--mem-clock-mhz`, `--power-limit-w` | `--core-offset`, `--core-clock`, `--mem-clock`, `--power-limit` |
+| `autotune --core-offsets-mhz`, `--core-clocks-mhz`, `--mem-clocks-mhz`, `--power-limits-w` | `--core-offsets`, `--core-clocks`, `--mem-clocks`, `--power-limits` |
+| `--full-clock-lock` / TOML `[[gpus]] full_clock_lock` | `--core-clock-lock` / `core_clock_lock` |
+
+`--operands eco|eco1|eco2`, `--allow-eco-uv` and the `eco` profile keep their names.
 
 > **Dev fee:** Fixed at `2 %` in public release builds (`--dev-fee`, `--no-dev-fee`, and non-`2` `[fee].percent` values are rejected).
 
@@ -752,7 +771,7 @@ curl -s http://127.0.0.1:9191/metrics | jq '{
 | Symptom | Cause | Resolution |
 |---|---|---|
 | `VRAM preflight failed (rc = -3)` | Free VRAM is below arena size + `--vram-reserve-mb` (`512 MiB` / 3% default). | Close heavy GPU apps, enable `--auto-yield release`, or allow the automatic VRAM fallback ladder to step down geometry. Override reserve via `--vram-reserve-mb` or `FP8_VRAM_RESERVE_MB`. |
-| `autotune: memory lock ... skipped (display_active=...)` | With `--autotune`, fail-closed DP 2.1 protection skips the `-lmc` lock while a monitor is driven by that GPU. | Expected inside autotune. Without autotune the lock is applied as configured; pass `--mem-clock 0,7001,7001` to leave display GPU 0 alone. |
+| `autotune: memory lock ... skipped (display_active=...)` | With `--autotune`, fail-closed DP 2.1 protection skips the `-lmc` lock while a monitor is driven by that GPU. | Expected inside autotune. Without autotune the lock is applied as configured; pass `--mem-clock-mhz 0,7001,7001` to leave display GPU 0 alone. |
 | Miner exits with code `42` (`EX_GPU_FATAL`) | Tier-2 fault: sticky CUDA `700`/`719`/`46`, `NVML_ERROR_GPU_IS_LOST`, deadlocked GPU, or (autotune on only) an **SDC canary bit-flip** the V/f backoff could not recover. | Check `journalctl -u fp8-miner` for PCI Bus ID and reason. If caused by SDC canary or CUDA `700`, reduce undervolt/core offset by `-30 MHz` and re-run `fp8-miner selftest --all`. |
 | `SDC canary FAULT ... autotune off: tune left as configured, mining continues` | A canary found a bit error and autotune is off, so the miner does not change your tune. | Your tune is unstable at the current temperature. Lower the core offset or clock yourself, or turn on `--autotune` to let the miner step down. Shares stay valid (CPU-verified before submit). |
 | TLS handshake error on `stratum+ssl://` | Pool uses a self-signed or private CA certificate. | Obtain the pool's SHA-256 SPKI pin and pass `--tls-spki-pin <PIN>` (prefer pinning over `--tls-insecure`). |

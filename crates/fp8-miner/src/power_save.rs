@@ -187,7 +187,7 @@ impl PowerSaveState {
 /// P3 costs nothing (2026-12-01 M3, internal test notes F1: lock
 /// 1,942 0.00 % TH/s, +1.4 % TH/W; lock 2,310 -0.01 % TH/s, +1.3 % TH/W; on the L2-resident
 /// shape even 810 costs -0.03..-0.38 % TH/s).
-pub const DIRECT_POWER_SAVE_Q5_EVIDENCE: &str = "P3 under a max-clock cap loses 8.5 % TH/s at 1,942 MHz and 18.6 % TH/s / 24 % TH/W uncapped (the L2 clock drops without a full SM lock, OQ-027); under a full lock on an L2-resident shape it costs nothing (lock 1,942: 0.00 % TH/s, +1.4 % TH/W; M3 2026-12-01). Set --core-clock with the L2-resident shape (every preset on the RTX 5090, --preset efficiency elsewhere), or use --preset efficiency (docs/USER_GUIDE.md)";
+pub const DIRECT_POWER_SAVE_Q5_EVIDENCE: &str = "P3 under a max-clock cap loses 8.5 % TH/s at 1,942 MHz and 18.6 % TH/s / 24 % TH/W uncapped (the L2 clock drops without a full SM lock, OQ-027); under a full lock on an L2-resident shape it costs nothing (lock 1,942: 0.00 % TH/s, +1.4 % TH/W; M3 2026-12-01). Set --core-clock-mhz with the L2-resident shape (every preset on the RTX 5090, --preset efficiency elsewhere), or use --preset efficiency (docs/USER_GUIDE.md)";
 
 /// Q5 gate for the miner's own automatic P3 switch on the direct NVML route (no hooks). It
 /// arms with `--preset efficiency`; with the core clock locked at or below the GPU's saved
@@ -430,7 +430,7 @@ pub struct PowerSaveMemLock {
     /// (min = max) while P3 is held, and back into a cap on release: memory locked without a
     /// full SM lock drops the L2 clock (OQ-027, internal test notes).
     sm_full_lock_mhz: Option<u32>,
-    /// `core_clock_lock`: the SM clock is a full lock outside P3 too.
+    /// `full_clock_lock`: the SM clock is a full lock outside P3 too.
     sm_always_full: bool,
     /// `--override-external-vf`: caller explicitly authorized NVML offset/clock writes over LACT.
     override_external_vf: bool,
@@ -482,7 +482,7 @@ impl PowerSaveMemLock {
         self
     }
 
-    /// The core clock cap the miner applied for this GPU (`--core-clock`); the direct NVML route
+    /// The core clock cap the miner applied for this GPU (`--core-clock-mhz`); the direct NVML route
     /// holds it as a full lock while P3 is held.
     pub fn with_sm_full_lock(mut self, core_clock_cap_mhz: Option<u32>) -> Self {
         self.sm_full_lock_mhz = core_clock_cap_mhz;
@@ -493,7 +493,7 @@ impl PowerSaveMemLock {
         self.sm_full_lock_mhz
     }
 
-    /// The user's core clock is a full lock all the time (`core_clock_lock`): released P3 goes
+    /// The user's core clock is a full lock all the time (`full_clock_lock`): released P3 goes
     /// back to that full lock, not to a cap.
     pub fn with_sm_always_full(mut self, always_full: bool) -> Self {
         self.sm_always_full = always_full;

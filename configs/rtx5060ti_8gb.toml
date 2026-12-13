@@ -13,7 +13,7 @@ default_k = 5120
 lottery_h = 16
 lottery_w = 32
 
-# Tested operating profiles (GB206, 36 SMs; NVML offset MUST be 0 with --core-voltage, OQ-054;
+# Tested operating profiles (GB206, 36 SMs; NVML offset MUST be 0 with --undervolt, OQ-054;
 # full SM lock; measured on 8 GB cards d2/d3 in B9 Step 4 & B12).
 # - max-uv (2600 / 900 mV, mem 14001, Capped Max rule, B12 V4): 89.5 TH/s @ 139.4-141.3 W (0.633-0.642 TH/W);
 #   stock `max` stays 2900 MHz.

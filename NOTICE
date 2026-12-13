@@ -30,6 +30,6 @@ This product includes or links third-party software:
 
 Acknowledgements
 
-- Thanks to OPMiner (https://opminer.dev): the experimental --core-voltage method (rail
+- Thanks to OPMiner (https://opminer.dev): the experimental --undervolt method (rail
   floor/cap limits plus a V/f curve shift) was learned from studying their work. Fabled's
   implementation is its own code.

@@ -1,13 +1,13 @@
-//! Opt-in experimental core-voltage control (`--core-voltage <mV>`).
+//! Opt-in experimental core-voltage control (`--undervolt <mV>`).
 //!
 //! Policy lives here; the hardware access lives in the closed Fabled kernel library
 //! (`fp8_vctl_*` in `fabled_kernels.h`), which reads and writes the GPU's rail floor limit, rail
 //! cap limit and V/f curve shift, and reads the runtime V/f curve, through the NVIDIA driver:
-//! - Strictly opt-in; v1 refuses `--core-voltage` together with `--autotune`.
+//! - Strictly opt-in; v1 refuses `--undervolt` together with `--autotune`.
 //! - Root only (`geteuid() == 0`) for writes; strict driver allowlist (`["620.70.06"]`), fail-closed,
 //!   no `--force` bypass.
 //! - Hard range `650..=900` mV (`0` = unchanged); requires an explicit full SM clock lock
-//!   (`--core-clock` + `--core-clock-lock`).
+//!   (`--core-clock-mhz` + `--full-clock-lock`).
 //! - Strict PCI BDF targeting.
 //! - All read-only structural checks run before any write; `RestoreJournal` is persisted
 //!   atomically before the first write.
@@ -25,14 +25,14 @@ use crate::nvml::normalize_pci_bus_id;
 /// Strict v1 driver allowlist (fail-closed; no `--force` bypass).
 pub const ALLOWED_DRIVERS: &[&str] = &["620.70.06"];
 
-/// Minimum allowed `--core-voltage` target (mV).
+/// Minimum allowed `--undervolt` target (mV).
 pub const MIN_CORE_VOLTAGE_MV: u32 = 650;
-/// Maximum allowed `--core-voltage` target (mV).
+/// Maximum allowed `--undervolt` target (mV).
 pub const MAX_CORE_VOLTAGE_MV: u32 = 900;
 
 /// Mandatory sticky-until-reboot warning banner printed before the first voltage write.
 pub const STICKY_WARNING_BANNER: &str = "\
-WARNING: --core-voltage uses undocumented NVIDIA driver controls.\n\
+WARNING: --undervolt uses undocumented NVIDIA driver controls.\n\
 Treat voltage changes as STICKY UNTIL REBOOT if the process is killed abnormally.\n\
 Fabled will attempt to restore the rail floor, rail cap and V/f curve shift on clean exit\n\
 and via `fp8-miner restore-state`.";
@@ -43,7 +43,7 @@ pub const VF_POINTS_GPC_COUNT: usize = 127;
 const VF_VOLT_MIN_UV: u32 = 250_000;
 const VF_VOLT_MAX_UV: u32 = 1_400_000;
 
-/// Voltage-offset calculation mode for `--core-voltage`.
+/// Voltage-offset calculation mode for `--undervolt`.
 ///
 /// - `Auto` (default, B12b): selects `Curve` on high-floor dies (GB202/GB203, stock rail floor >= 800 mV)
 ///   and `Loaded` on low-floor dies (GB206, stock rail floor < 800 mV).
@@ -278,7 +278,7 @@ pub fn is_gb202_die(name: &str, sm_count: Option<i32>) -> bool {
 }
 
 /// OQ-069 guard: on GB202 (RTX 5090), refuse `--operands eco` combined with any path that writes
-/// a core voltage offset (`--core-voltage` or any `-uv` profile) unless explicitly acknowledged
+/// a core voltage offset (`--undervolt` or any `-uv` profile) unless explicitly acknowledged
 /// with `--allow-eco-uv` (or `allow_eco_uv = true` in config).
 ///
 /// `--operands eco` at stock voltage stays allowed on GB202, and other dies (GB203, GB206) are
@@ -291,7 +291,7 @@ pub fn validate_gb202_eco_uv_guard(
 ) -> Result<()> {
     if is_gb202 && operand_mode.is_eco() && has_core_voltage_write && !allow_eco_uv {
         bail!(
-            "REFUSED (OQ-069): combining `--operands eco` with `--core-voltage` or a `-uv` profile \
+            "REFUSED (OQ-069): combining `--operands eco` with `--undervolt` or a `-uv` profile \
              is blocked on GB202 (RTX 5090) due to hard-reboot sensitivity under undervolted eco \
              loads. `--operands eco` at stock voltage is allowed. Pass `--allow-eco-uv` (or set \
              `allow_eco_uv = true` in config) only if you explicitly accept the OQ-069 risk."
@@ -304,19 +304,19 @@ pub fn validate_gb202_eco_uv_guard(
 const LIMIT_EFF_MIN_UV: u32 = 600_000;
 const LIMIT_EFF_MAX_UV: u32 = 1_300_000;
 
-/// Validates a requested `--core-voltage` value (`0` = unchanged, else `650..=900` mV).
+/// Validates a requested `--undervolt` value (`0` = unchanged, else `650..=900` mV).
 pub fn validate_core_voltage_mv(mv: u32) -> Result<Option<u32>> {
     if mv == 0 {
         return Ok(None);
     }
     ensure!(
         (MIN_CORE_VOLTAGE_MV..=MAX_CORE_VOLTAGE_MV).contains(&mv),
-        "--core-voltage {mv} mV out of allowed range [{MIN_CORE_VOLTAGE_MV}..={MAX_CORE_VOLTAGE_MV}] mV (or 0 = unchanged)"
+        "--undervolt {mv} mV out of allowed range [{MIN_CORE_VOLTAGE_MV}..={MAX_CORE_VOLTAGE_MV}] mV (or 0 = unchanged)"
     );
     Ok(Some(mv))
 }
 
-/// Validates a comma-separated per-GPU `--core-voltage` CLI/TOML list.
+/// Validates a comma-separated per-GPU `--undervolt` CLI/TOML list.
 pub fn validate_core_voltage_list(values: &[u32], gpu_count: usize) -> Result<Vec<Option<u32>>> {
     if values.is_empty() {
         return Ok(vec![None; gpu_count]);
@@ -330,7 +330,7 @@ pub fn validate_core_voltage_list(values: &[u32], gpu_count: usize) -> Result<Ve
     }
     ensure!(
         parsed.len() == gpu_count,
-        "--core-voltage has {} entries, expected 1 or {gpu_count} (matching selected GPUs)",
+        "--undervolt has {} entries, expected 1 or {gpu_count} (matching selected GPUs)",
         parsed.len()
     );
     Ok(parsed)
@@ -341,7 +341,7 @@ pub fn validate_driver_allowlist(driver: &str) -> Result<()> {
     let trimmed = driver.trim();
     ensure!(
         ALLOWED_DRIVERS.contains(&trimmed),
-        "driver '{trimmed}' is not in the --core-voltage v1 allowlist ({ALLOWED_DRIVERS:?}); the driver control layouts are driver-coupled and unverified on this driver (fail-closed, no --force bypass)"
+        "driver '{trimmed}' is not in the --undervolt v1 allowlist ({ALLOWED_DRIVERS:?}); the driver control layouts are driver-coupled and unverified on this driver (fail-closed, no --force bypass)"
     );
     Ok(())
 }
@@ -357,32 +357,32 @@ pub fn validate_write_policy(
     let parsed = validate_core_voltage_mv(target_mv)?;
     ensure!(
         parsed.is_some(),
-        "--core-voltage target must be in {MIN_CORE_VOLTAGE_MV}..={MAX_CORE_VOLTAGE_MV} mV"
+        "--undervolt target must be in {MIN_CORE_VOLTAGE_MV}..={MAX_CORE_VOLTAGE_MV} mV"
     );
     ensure!(
         !autotune_enabled,
-        "REFUSED: --core-voltage cannot be used together with --autotune in v1 (autotune never touches voltage)"
+        "REFUSED: --undervolt cannot be used together with --autotune in v1 (autotune never touches voltage)"
     );
     ensure!(
         has_full_sm_lock,
-        "REFUSED: --core-voltage requires an explicit full SM clock lock (--core-clock <MHz> --core-clock-lock / core_clock_lock = true) so the GPU cannot boost unbounded while undervolted"
+        "REFUSED: --undervolt requires an explicit full SM clock lock (--core-clock-mhz <MHz> --full-clock-lock / full_clock_lock = true) so the GPU cannot boost unbounded while undervolted"
     );
     if !dry_run {
         ensure!(
             is_root,
-            "REFUSED: --core-voltage writes require root (geteuid() == 0); run with sudo or use --core-voltage-dry-run"
+            "REFUSED: --undervolt writes require root (geteuid() == 0); run with sudo or use --undervolt-dry-run"
         );
     }
     Ok(())
 }
 
 /// Validates TOML opt-in acknowledgment when `[miner].core_voltage_mv` or `[[gpus]].core_voltage_mv`
-/// is configured without an explicit CLI `--core-voltage` flag.
+/// is configured without an explicit CLI `--undervolt` flag.
 pub fn validate_toml_opt_in_ack(toml_core_voltage_present: bool, ack_sticky: bool) -> Result<()> {
     if toml_core_voltage_present {
         ensure!(
             ack_sticky,
-            "REFUSED: TOML core_voltage_mv requires explicit opt-in acknowledgment `[miner] core_voltage_ack_sticky = true` (voltage writes may be sticky until reboot on abnormal kill)"
+            "REFUSED: TOML undervolt_mv requires explicit opt-in acknowledgment `[miner] undervolt_ack_sticky = true` (voltage writes may be sticky until reboot on abnormal kill)"
         );
     }
     Ok(())
@@ -472,7 +472,7 @@ pub enum DeferredVoltageDecision {
     Skip { reason: String },
 }
 
-/// Pure, unit-testable state machine for low-floor deferred `--core-voltage` apply (Batch 9 Step 2).
+/// Pure, unit-testable state machine for low-floor deferred `--undervolt` apply (Batch 9 Step 2).
 ///
 /// Tracks 15 s of continuous GPU load, then collects SM clock + rail voltage samples at 5 Hz for
 /// 5 s. Idle gaps (`is_loaded == false`) reset warm-up and discard samples so idle telemetry never
@@ -590,7 +590,7 @@ impl DeferredCoreVoltageSampler {
         let Some(med_sm) = crate::oq043_guard::median_sm_clock_mhz(&self.sm_samples_mhz) else {
             return Some(DeferredVoltageDecision::Skip {
                 reason: format!(
-                    "[core-voltage] skipped on pci={}: no valid loaded SM clock samples at {} MHz lock, the curve shift would be unreliable",
+                    "[undervolt] skipped on pci={}: no valid loaded SM clock samples at {} MHz lock, the curve shift would be unreliable",
                     self.pci_bus_id, self.lock_mhz
                 ),
             });
@@ -598,7 +598,7 @@ impl DeferredCoreVoltageSampler {
         if med_sm.abs_diff(self.lock_mhz) > self.clock_tolerance_mhz {
             return Some(DeferredVoltageDecision::Skip {
                 reason: format!(
-                    "[core-voltage] skipped on pci={}: the card does not hold the {} MHz lock at stock voltage (median {} MHz), the curve shift would be unreliable",
+                    "[undervolt] skipped on pci={}: the card does not hold the {} MHz lock at stock voltage (median {} MHz), the curve shift would be unreliable",
                     self.pci_bus_id, self.lock_mhz, med_sm
                 ),
             });
@@ -606,7 +606,7 @@ impl DeferredCoreVoltageSampler {
         let Some(med_volt_uv) = median_u32(&self.volt_samples_uv) else {
             return Some(DeferredVoltageDecision::Skip {
                 reason: format!(
-                    "[core-voltage] skipped on pci={}: no valid loaded rail voltage samples read at {} MHz lock, the curve shift would be unreliable",
+                    "[undervolt] skipped on pci={}: no valid loaded rail voltage samples read at {} MHz lock, the curve shift would be unreliable",
                     self.pci_bus_id, self.lock_mhz
                 ),
             });
@@ -786,7 +786,7 @@ pub fn plan_voltage_writes(
     plan_voltage_writes_with_loaded_ref(probe, target_mv, None).map(|(p, _)| p)
 }
 
-/// Lowest stock rail floor on which an NVML core offset is allowed with `--core-voltage`.
+/// Lowest stock rail floor on which an NVML core offset is allowed with `--undervolt`.
 pub const OFFSET_SAFE_STOCK_FLOOR_UV: i64 = 800_000;
 
 /// Returns the card's stock rail floor in uV (`eff_uv - off_uv`, clamped at 0).
@@ -847,7 +847,7 @@ pub fn validate_offset_guard(
             String::new()
         };
         bail!(
-            "REFUSED: --core-voltage {target_mv} mV on {die} (pci={pci}, stock NVVDD floor {floor_mv:.1} mV < 800.0 mV) with active/unknown external V/f offset from LACT curve ({}{curve_offset_note}); voltage limits do not hold the rail against an offset on this die (OQ-054, regardless of --override-external-vf) — use offset 0 on this card (switch LACT to Default / flat curve)",
+            "REFUSED: --undervolt {target_mv} mV on {die} (pci={pci}, stock NVVDD floor {floor_mv:.1} mV < 800.0 mV) with active/unknown external V/f offset from LACT curve ({}{curve_offset_note}); voltage limits do not hold the rail against an offset on this die (OQ-054, regardless of --override-external-vf) — use offset 0 on this card (switch LACT to Default / flat curve)",
             external_vf.describe()
         );
     }
@@ -857,11 +857,11 @@ pub fn validate_offset_guard(
         Err(read_err) => {
             if configured_offset_mhz > 0 {
                 bail!(
-                    "REFUSED: --core-voltage {target_mv} mV on {die} (pci={pci}, stock NVVDD floor {floor_mv:.1} mV < 800.0 mV) with core offset {configured_offset_mhz:+} MHz (source: config; live NVML offset read also failed: {read_err}); voltage limits do not hold the rail against an offset on this die (OQ-054) — use offset 0 on this card"
+                    "REFUSED: --undervolt {target_mv} mV on {die} (pci={pci}, stock NVVDD floor {floor_mv:.1} mV < 800.0 mV) with core offset {configured_offset_mhz:+} MHz (source: config; live NVML offset read also failed: {read_err}); voltage limits do not hold the rail against an offset on this die (OQ-054) — use offset 0 on this card"
                 );
             }
             bail!(
-                "REFUSED: --core-voltage {target_mv} mV on {die} (pci={pci}, stock NVVDD floor {floor_mv:.1} mV < 800.0 mV): unable to verify live NVML core offset (source: live NVML read error: {read_err}; fail-closed on low-floor die, OQ-054) — use offset 0 on this card"
+                "REFUSED: --undervolt {target_mv} mV on {die} (pci={pci}, stock NVVDD floor {floor_mv:.1} mV < 800.0 mV): unable to verify live NVML core offset (source: live NVML read error: {read_err}; fail-closed on low-floor die, OQ-054) — use offset 0 on this card"
             );
         }
     };
@@ -877,14 +877,14 @@ pub fn validate_offset_guard(
             (false, false) => unreachable!("effective_off > 0 implies at least one > 0"),
         };
         bail!(
-            "REFUSED: --core-voltage {target_mv} mV on {die} (pci={pci}, stock NVVDD floor {floor_mv:.1} mV < 800.0 mV) with core offset {effective_off:+} MHz (source: {source}); voltage limits do not hold the rail against an offset on this die (OQ-054) — use offset 0 on this card"
+            "REFUSED: --undervolt {target_mv} mV on {die} (pci={pci}, stock NVVDD floor {floor_mv:.1} mV < 800.0 mV) with core offset {effective_off:+} MHz (source: {source}); voltage limits do not hold the rail against an offset on this die (OQ-054) — use offset 0 on this card"
         );
     }
 
     Ok(())
 }
 
-/// Refuses a positive NVML core offset together with `--core-voltage` on dies whose stock NVVDD
+/// Refuses a positive NVML core offset together with `--undervolt` on dies whose stock NVVDD
 /// floor is below 800 mV. Convenience wrapper around [`validate_offset_guard`] for
 /// callers checking configured offset alone.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -902,7 +902,7 @@ pub fn validate_offset_vs_floor(
     )
 }
 
-/// Blocks any runtime positive core offset write while `--core-voltage` is active (Step 1).
+/// Blocks any runtime positive core offset write while `--undervolt` is active (Step 1).
 pub fn guard_runtime_core_offset_write(
     core_voltage_active: bool,
     offset_mhz: i32,
@@ -910,7 +910,7 @@ pub fn guard_runtime_core_offset_write(
 ) -> Result<()> {
     ensure!(
         !core_voltage_active || offset_mhz <= 0,
-        "REFUSED: runtime core offset write {offset_mhz:+} MHz blocked on pci={pci_bus_id} while --core-voltage is active (OQ-054); use offset 0 on this card"
+        "REFUSED: runtime core offset write {offset_mhz:+} MHz blocked on pci={pci_bus_id} while --undervolt is active (OQ-054); use offset 0 on this card"
     );
     Ok(())
 }
@@ -978,7 +978,7 @@ pub fn precheck_offset_guard_live(
     Ok(Some(probe))
 }
 
-/// Saved original preimage required to undo `--core-voltage` cleanly.
+/// Saved original preimage required to undo `--undervolt` cleanly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoreVoltagePreimage {
     pub pci_bus_id: String,
@@ -1004,7 +1004,7 @@ impl CoreVoltagePreimage {
 pub fn format_probe_report(probe: &CoreVoltageProbe, target_mv: Option<u32>) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "core-voltage probe (zero-write): pci={} name=\"{}\" driver={} (allowlisted={}) ctrl_tbl_size=0x{:x} ctrl=OK\n",
+        "undervolt probe (zero-write): pci={} name=\"{}\" driver={} (allowlisted={}) ctrl_tbl_size=0x{:x} ctrl=OK\n",
         probe.pci_bus_id,
         probe.gpu_name,
         probe.driver_version,
@@ -1038,7 +1038,7 @@ pub fn format_probe_report(probe: &CoreVoltageProbe, target_mv: Option<u32>) -> 
         match plan_voltage_writes(probe, mv) {
             Ok(plan) => {
                 out.push_str(&format!(
-                    "  planned writes for --core-voltage {mv} mV (DRY RUN — ZERO WRITES PERFORMED):\n"
+                    "  planned writes for --undervolt {mv} mV (DRY RUN — ZERO WRITES PERFORMED):\n"
                 ));
                 match plan.step_a_floor_new_off_uv {
                     Some(off) => out.push_str(&format!(
@@ -1101,7 +1101,7 @@ struct AuditWriteRecord<'a> {
 fn log_audit_write(rec: &AuditWriteRecord<'_>) {
     let ts = utc_timestamp_iso8601();
     eprintln!(
-        "[core-voltage][AUDIT {ts}] pci={} driver={} target={} pre=(eff={:?}, off={}) wrote={} readback=(eff={:?}, off={})",
+        "[undervolt][AUDIT {ts}] pci={} driver={} target={} pre=(eff={:?}, off={}) wrote={} readback=(eff={:?}, off={})",
         rec.pci_bus_id,
         rec.driver,
         rec.record,
@@ -1142,7 +1142,7 @@ where
 
     if let Some(loaded_uv) = loaded_volt_uv {
         eprintln!(
-            "[core-voltage][pci={}] loaded-ref plan: loaded={:.1} mV, v_ref={} mV, shift={} uV ({:.1} mV) | writes: floor_off={:?} uV, shift={} uV, cap_off={} uV (target {} mV)",
+            "[undervolt][pci={}] loaded-ref plan: loaded={:.1} mV, v_ref={} mV, shift={} uV ({:.1} mV) | writes: floor_off={:?} uV, shift={} uV, cap_off={} uV (target {} mV)",
             probe.pci_bus_id,
             f64::from(loaded_uv) / 1000.0,
             v_ref_mv,
@@ -1239,7 +1239,7 @@ where
     if let Err(err) = apply_res {
         if step_a_written || step_b_written || step_c_written {
             eprintln!(
-                "[core-voltage][pci={}] apply failed ({err:#}); executing immediate voltage restore",
+                "[undervolt][pci={}] apply failed ({err:#}); executing immediate voltage restore",
                 probe.pci_bus_id
             );
             let _ = restore_with_backend(backend, &preimage);
@@ -1305,7 +1305,7 @@ where
     let preimage = CoreVoltagePreimage::from_probe(&probe);
 
     eprintln!(
-        "[core-voltage][pci={}] curve-mode plan: temp={} C, lock={} MHz, V_status={:.1} mV, target={} mV, margin={:.1} mV (cold={:.1} mV), shift={} uV ({:.2} mV, capped={}) | writes: floor_off={:?} uV, shift={} uV, cap_off={} uV",
+        "[undervolt][pci={}] curve-mode plan: temp={} C, lock={} MHz, V_status={:.1} mV, target={} mV, margin={:.1} mV (cold={:.1} mV), shift={} uV ({:.2} mV, capped={}) | writes: floor_off={:?} uV, shift={} uV, cap_off={} uV",
         probe.pci_bus_id,
         temp_c.map_or_else(|| "N/A".to_string(), |t| t.to_string()),
         lock_mhz,
@@ -1411,7 +1411,7 @@ where
             lock_mhz
         );
         eprintln!(
-            "[core-voltage][pci={}] curve-mode post-apply readback OK: F(at {} mV) = {} MHz >= lock {} MHz",
+            "[undervolt][pci={}] curve-mode post-apply readback OK: F(at {} mV) = {} MHz >= lock {} MHz",
             probe.pci_bus_id, target_mv, f_at_cap_mhz, lock_mhz
         );
         Ok(f_at_cap_mhz)
@@ -1422,7 +1422,7 @@ where
         Err(err) => {
             if step_a_written || step_b_written || step_c_written {
                 eprintln!(
-                    "[core-voltage][pci={}] curve-mode apply/readback failed ({err:#}); executing immediate voltage restore",
+                    "[undervolt][pci={}] curve-mode apply/readback failed ({err:#}); executing immediate voltage restore",
                     probe.pci_bus_id
                 );
                 let _ = restore_with_backend(backend, &preimage);
@@ -1553,7 +1553,7 @@ pub fn restore_with_backend<B: CoreVoltageBackend>(
             }
             if errors.is_empty() {
                 eprintln!(
-                    "[core-voltage][pci={}] restore verified: rail floor={} uV (off={}), rail cap={} uV (off={}), curve shift={} uV",
+                    "[undervolt][pci={}] restore verified: rail floor={} uV (off={}), rail cap={} uV (off={}), curve shift={} uV",
                     pre.pci_bus_id,
                     after.floor_limit.eff_uv,
                     after.floor_limit.off_uv,
@@ -1569,10 +1569,10 @@ pub fn restore_with_backend<B: CoreVoltageBackend>(
     if !errors.is_empty() {
         let joined = errors.join("; ");
         eprintln!(
-            "[core-voltage][pci={}] WARN: core-voltage restore readback mismatch ({joined}) — reboot recommended",
+            "[undervolt][pci={}] WARN: undervolt restore readback mismatch ({joined}) — reboot recommended",
             pre.pci_bus_id
         );
-        bail!("core-voltage restore readback mismatch ({joined}) — reboot recommended");
+        bail!("undervolt restore readback mismatch ({joined}) — reboot recommended");
     }
     Ok(())
 }
@@ -1644,7 +1644,7 @@ impl LiveCoreVoltageBackend {
         };
         ensure!(
             rc == 0 && !handle.is_null(),
-            "core-voltage open failed for {canonical_pci}: {}{}",
+            "undervolt open failed for {canonical_pci}: {}{}",
             vctl_err(&err),
             vctl_stub_note(rc)
         );
@@ -1656,7 +1656,7 @@ impl LiveCoreVoltageBackend {
 
     #[cfg(not(unix))]
     pub fn open(_pci_bus_id: &str) -> Result<Self> {
-        bail!("--core-voltage is only supported on Linux");
+        bail!("--undervolt is only supported on Linux");
     }
 
     /// Live rail voltage (uV), if the driver reports it.
@@ -1731,7 +1731,7 @@ impl CoreVoltageBackend for LiveCoreVoltageBackend {
         };
         ensure!(
             rc == 0,
-            "core-voltage probe failed on {}: {}",
+            "undervolt probe failed on {}: {}",
             self.pci_bus_id,
             vctl_err(&err)
         );
@@ -1832,7 +1832,7 @@ pub fn run_vf_status_zero_write(
     let temp_c = backend.read_temp_c();
     let curve = backend.read_vf_status()?;
     println!(
-        "vf-status (zero-write): pci={} name=\"{}\" driver={} temp={} C info_hdr=0x{:08x} active_points={} gpc_points={} stock_floor={:.1} mV curve_shift={} uV",
+        "curve (zero-write): pci={} name=\"{}\" driver={} temp={} C info_hdr=0x{:08x} active_points={} gpc_points={} stock_floor={:.1} mV curve_shift={} uV",
         probe.pci_bus_id,
         probe.gpu_name,
         probe.driver_version,
@@ -1887,7 +1887,7 @@ pub fn run_vf_status_zero_write(
     Ok(curve)
 }
 
-/// Applies `--core-voltage <target_mv>` using `--voff-mode=curve` on `pci_bus_id`.
+/// Applies `--undervolt <target_mv>` using `--voff-mode=curve` on `pci_bus_id`.
 /// Caller MUST have already applied the NVML core clock offset and full SM lock before calling.
 /// Zero writes on any pre-check/curve-read error; automatically reverts and returns Err if
 /// post-apply readback `F(at voltage cap) < lock_mhz`.
@@ -1919,7 +1919,7 @@ where
     apply_curve_with_backend(&mut backend, target_mv, lock_mhz, persist_journal)
 }
 
-/// Applies `--core-voltage <target_mv>` on `pci_bus_id` (enforcing all policy gates + hardened
+/// Applies `--undervolt <target_mv>` on `pci_bus_id` (enforcing all policy gates + hardened
 /// GB206 offset guard, persisting `RestoreJournal` before the first write, and verifying every
 /// readback), optionally using a measured loaded rail voltage (`loaded_volt_uv`) for Step B.
 pub fn apply_live_with_loaded_ref<F>(
@@ -1949,7 +1949,7 @@ where
     apply_with_backend_loaded(&mut backend, target_mv, loaded_volt_uv, persist_journal)
 }
 
-/// Applies `--core-voltage <target_mv>` on `pci_bus_id` (legacy immediate idle-time apply).
+/// Applies `--undervolt <target_mv>` on `pci_bus_id` (legacy immediate idle-time apply).
 #[allow(dead_code)]
 pub fn apply_live<F>(
     pci_bus_id: &str,
@@ -1977,7 +1977,7 @@ where
 pub fn restore_live(pre: &CoreVoltagePreimage) -> Result<()> {
     ensure!(
         is_effective_root(),
-        "REFUSED: core-voltage restore requires root (geteuid() == 0)"
+        "REFUSED: undervolt restore requires root (geteuid() == 0)"
     );
     let mut backend = LiveCoreVoltageBackend::open(&pre.pci_bus_id)?;
     restore_with_backend(&mut backend, pre)
@@ -2299,7 +2299,7 @@ mod tests {
         assert!(validate_write_policy(760, false, true, true, false).is_ok());
         // Dry-run works unprivileged
         assert!(validate_write_policy(760, false, true, false, true).is_ok());
-        // Refuses --autotune together with --core-voltage
+        // Refuses --autotune together with --undervolt
         assert!(validate_write_policy(760, true, true, true, false).is_err());
         assert!(validate_write_policy(760, true, true, true, true).is_err());
         // Refuses missing full SM lock (no lock or cap only)
@@ -2529,7 +2529,7 @@ mod tests {
         // Writing 0 (OQ-043 load-release) or negative offsets remains allowed.
         assert!(guard_runtime_core_offset_write(true, 0, "00000000:02:00.0").is_ok());
         assert!(guard_runtime_core_offset_write(true, -30, "00000000:02:00.0").is_ok());
-        // Without --core-voltage active, positive offsets are allowed.
+        // Without --undervolt active, positive offsets are allowed.
         assert!(guard_runtime_core_offset_write(false, 500, "00000000:02:00.0").is_ok());
     }
 
@@ -2571,7 +2571,7 @@ mod tests {
             DeferredVoltageDecision::Skip { reason } => {
                 assert_eq!(
                     reason,
-                    "[core-voltage] skipped on pci=00000000:02:00.0: the card does not hold the 2300 MHz lock at stock voltage (median 2010 MHz), the curve shift would be unreliable"
+                    "[undervolt] skipped on pci=00000000:02:00.0: the card does not hold the 2300 MHz lock at stock voltage (median 2010 MHz), the curve shift would be unreliable"
                 );
             }
             other => panic!("expected Skip, got {other:?}"),

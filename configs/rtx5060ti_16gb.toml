@@ -14,7 +14,7 @@ lottery_h = 16
 lottery_w = 32
 
 # Tested operating profiles (GB206, 36 SMs, 32 MiB L2, 128-bit GDDR7; measured on 8 GB cards;
-# NVML offset MUST be 0 with --core-voltage, OQ-054; full SM lock).
+# NVML offset MUST be 0 with --undervolt, OQ-054; full SM lock).
 # - max-uv (2600 / 900 mV, mem 14001, Capped Max rule, B12 V4): 89.5 TH/s @ 139.4-141.3 W (0.633-0.642 TH/W);
 #   stock `max` stays 2900 MHz.
 # - balanced / balanced-uv (2450 / 900 mV, mem 810, L2-fit 1536x8448x2304 swz 6, B12 P4/P5): +10% TH/W.

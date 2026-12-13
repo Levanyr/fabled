@@ -5,7 +5,7 @@
 //! - RAII `ClockGuard` (`Drop` + `Ctrl-C`) restoring stock power limit, core/mem clocks, and VF offset.
 //! - Fail-closed display-active guard: NEVER applies `-lmc` memory clock locks when `display_active != Some(false)`.
 //! - Mandatory `B200` bit-exactness gate: multi-round deterministic `B200` SDC canary + live `verify_plain_proof_v4`;
-//!   any single-bit divergence disqualifies the point and automatically backs off `--core-offset` by `-30 MHz`.
+//!   any single-bit divergence disqualifies the point and automatically backs off `--core-offset-mhz` by `-30 MHz`.
 //! - Ships L2-safe `--preset efficiency` geometries (e.g. `4096x12288x4096` = 83% of RTX 5090's 96 MiB L2).
 
 use std::path::{Path, PathBuf};
@@ -1165,7 +1165,7 @@ pub enum XbarOutcome {
 }
 
 /// Memory-clock arms of the V/f frontier after the XBAR crossover step. Arms the user chose
-/// with `--mem-clocks` are kept; otherwise a knee runs P3 and P1 and a saturated crossover
+/// with `--mem-clocks-mhz` are kept; otherwise a knee runs P3 and P1 and a saturated crossover
 /// drops the P3 arm (M2).
 fn mem_clock_arms_after_xbar(
     current: Vec<Option<u32>>,
@@ -1818,7 +1818,7 @@ pub fn next_backoff_core_offset(current_offset_mhz: i32) -> Option<i32> {
 }
 
 /// Actuator-level autotune offset cap (tune policy): no autotune path
-/// (manual `--core-offsets` sweep, V/f frontier, guardband, probes, backoff) applies a core
+/// (manual `--core-offsets-mhz` sweep, V/f frontier, guardband, probes, backoff) applies a core
 /// offset above +210 MHz, with or without an `lgc` cap. Outside autotune the user's offset is
 /// applied as configured.
 #[derive(Debug, Clone, Copy, Default)]
@@ -1873,14 +1873,14 @@ pub fn validate_external_vf_autotune_plan(
     Ok(())
 }
 
-/// Up-front check of a manual `--core-offsets` x `--core-clocks` sweep plan: every offset the
+/// Up-front check of a manual `--core-offsets-mhz` x `--core-clocks-mhz` sweep plan: every offset the
 /// sweep will actuate must be within autotune's +210 MHz cap, so an out-of-scope plan is
 /// rejected before any NVML state is touched. `ClockGuard` re-checks at the actuator.
 fn validate_offset_sweep_plan(offsets: &[Option<i32>]) -> Result<()> {
     for &off in offsets.iter().flatten() {
         ensure!(
             crate::config::is_autotune_core_offset_allowed(off),
-            "--core-offsets {off:+} exceeds autotune's +{MAX_AUTOTUNE_CORE_OFFSET_MHZ} MHz cap; \
+            "--core-offsets-mhz {off:+} exceeds autotune's +{MAX_AUTOTUNE_CORE_OFFSET_MHZ} MHz cap; \
              higher offsets are a mining-config setting (applied as-is without autotune)"
         );
     }
@@ -3870,12 +3870,12 @@ pub fn run_autotune(cfg: AutotuneConfig) -> Result<Vec<AutotuneResult>> {
             for &m in &cfg.mem_clocks_mhz {
                 if m < crate::config::AUTOTUNE_MIN_MEM_LOCK_L2_RESIDENT_MHZ {
                     warn!(
-                        "[autotune] SAFETY GUARD: skipping --mem-clocks {m} MHz (< 810 MHz is out of autotune's scope)"
+                        "[autotune] SAFETY GUARD: skipping --mem-clocks-mhz {m} MHz (< 810 MHz is out of autotune's scope)"
                     );
                 } else {
                     if m < crate::config::AUTOTUNE_MIN_MEM_LOCK_MHZ {
                         warn!(
-                            "[autotune] --mem-clocks {m} MHz runs only on L2-resident shapes under a full SM lock (--core-clocks); other arms skip it"
+                            "[autotune] --mem-clocks-mhz {m} MHz runs only on L2-resident shapes under a full SM lock (--core-clocks-mhz); other arms skip it"
                         );
                     }
                     filtered.push(Some(m));
@@ -3947,7 +3947,7 @@ pub fn run_autotune(cfg: AutotuneConfig) -> Result<Vec<AutotuneResult>> {
         } else {
             vec![None]
         };
-    // Autotune's +210 MHz cap holds with or without --core-clocks; the old opt-in no longer
+    // Autotune's +210 MHz cap holds with or without --core-clocks-mhz; the old opt-in no longer
     // lifts it (outside autotune, the mining config's offset is applied as-is).
     if cfg.allow_unlocked_high_offset && !cfg.json {
         info!(
@@ -4156,7 +4156,7 @@ pub fn run_autotune(cfg: AutotuneConfig) -> Result<Vec<AutotuneResult>> {
                             if cfg.mem_clocks_mhz.is_empty() {
                                 ""
                             } else {
-                                " (your --mem-clocks arms are kept)"
+                                " (your --mem-clocks-mhz arms are kept)"
                             }
                         ),
                         XbarOutcome::NoP3Clock => warn!(
@@ -4823,7 +4823,7 @@ pub fn run_autotune(cfg: AutotuneConfig) -> Result<Vec<AutotuneResult>> {
                                             && let Some(next_off) = next_backoff_core_offset(off)
                                         {
                                             warn!(
-                                                "[autotune] Backing off --core-offset {off} MHz -> {next_off} MHz (-{CORE_OFFSET_BACKOFF_STEP_MHZ} MHz) and re-verifying..."
+                                                "[autotune] Backing off --core-offset-mhz {off} MHz -> {next_off} MHz (-{CORE_OFFSET_BACKOFF_STEP_MHZ} MHz) and re-verifying..."
                                             );
                                             notes = format!("backed_off_from_{off}MHz");
                                             cur_off = Some(next_off);
@@ -5503,7 +5503,7 @@ mod tests {
     /// the ClockGuard actuator and the V/f frontier ceiling all hold it.
     #[test]
     fn autotune_never_applies_core_offset_above_210() {
-        // Sweep plan (`--core-offsets`), whatever `--core-clocks` says.
+        // Sweep plan (`--core-offsets-mhz`), whatever `--core-clocks-mhz` says.
         assert!(validate_offset_sweep_plan(&[Some(300)]).is_err());
         assert!(validate_offset_sweep_plan(&[Some(211)]).is_err());
         assert!(validate_offset_sweep_plan(&[Some(0), Some(150), Some(330)]).is_err());
@@ -5775,7 +5775,7 @@ mod tests {
         (anchor_off, improved)
     }
 
-    /// The 2026-11-30 Max run (OQ-033): `--objective throughput --core-clocks 2550`, memory
+    /// The 2026-11-30 Max run (OQ-033): `--objective throughput --core-clocks-mhz 2550`, memory
     /// locked at 7,001 (so the SM clock is a full lock at 2,550 it cannot reach), 600 W limit.
     const OQ033_MAX_LADDER: [(i32, f64, f64, f64); 6] = [
         (0, 730.69, 600.6, 2320.5),
@@ -6468,7 +6468,7 @@ mod tests {
             mem_clock_arms_after_xbar(vec![None], false, &knee),
             vec![Some(p3), None]
         );
-        // --mem-clocks arms are the user's choice either way.
+        // --mem-clocks-mhz arms are the user's choice either way.
         let user = vec![Some(9001), Some(14001)];
         assert_eq!(
             mem_clock_arms_after_xbar(user.clone(), true, &saturated),

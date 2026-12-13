@@ -187,8 +187,8 @@ Third-party notices (Pearl, ISC licence; NVIDIA CUDA runtime, CUDA EULA; Rust cr
 
 - [Pearl Research Labs](https://github.com/pearl-research-labs/pearl) for the protocol and its
   reference implementation, which Fabled verifies every share against.
-- [OPMiner](https://opminer.dev): the experimental undervolt method started from studying their
-  work.
+- [OPMiner](https://opminer.dev): the experimental undervolt method (`--undervolt`) started from
+  studying their work.
 - [Cyberminer](https://github.com/CyberHighPing/Cyberminer): eco v2 operand layout from Cyberminer
   (`--operands eco2`), independently implemented (see THIRD_PARTY_NOTICES.md).
 

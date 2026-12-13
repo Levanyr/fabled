@@ -366,7 +366,7 @@ pub struct MineTuneContext {
     pub external_vf: crate::lact::ExternalVfState,
     /// `--override-external-vf`: fp8-miner may replace an external curve with NVML offsets.
     pub override_external_vf: bool,
-    /// `core_clock_lock` / `--core-clock-lock`: the configured core clock is written as a full
+    /// `full_clock_lock` / `--full-clock-lock`: the configured core clock is written as a full
     /// lock (min = max) even without autotune (autotune always locks it fully under a memory
     /// lock, OQ-027).
     pub full_sm_lock: bool,
@@ -413,7 +413,7 @@ pub fn plan_mine_tune(
     let curve_blocks = ext.blocks_core_offset_writes() && !ctx.override_external_vf;
     let mem_offset_blocks = ext.mem_offset_active && !ctx.override_external_vf;
     // The SM clock is a full lock under the memory lock when a core clock is configured and
-    // autotune is on (OQ-027) or the user asked for one (`core_clock_lock`).
+    // autotune is on (OQ-027) or the user asked for one (`full_clock_lock`).
     let full_sm_lock = core_clock_mhz.is_some() && (autotune || ctx.full_sm_lock);
     let mem_floor = autotune_mem_lock_floor_mhz(full_sm_lock, ctx.l2_resident_shape);
     let floor_why = if mem_floor < AUTOTUNE_MIN_MEM_LOCK_MHZ {
@@ -516,7 +516,7 @@ pub struct MinerConfigFile {
     /// Optional top-level operand mode (`"stock"` default, `"eco"` opt-in; `[miner].operands` also supported).
     #[serde(default)]
     pub operands: Option<String>,
-    /// Optional top-level OQ-069 ack allowing `--operands eco` with `--core-voltage` / `-uv` on GB202
+    /// Optional top-level OQ-069 ack allowing `--operands eco` with `--undervolt` / `-uv` on GB202
     /// (`[miner].allow_eco_uv` also supported; default false).
     #[serde(default)]
     pub allow_eco_uv: Option<bool>,
@@ -580,17 +580,20 @@ pub struct MinerSection {
     pub gpu_fault_policy: Option<String>,
     pub min_healthy_gpus: Option<usize>,
     /// Opt-in experimental NVVDD core-voltage target in mV (650..=900, 0 = unchanged).
-    /// Requires `core_voltage_ack_sticky = true`, root, allowlisted driver, full SM lock,
-    /// and `autotune = false`.
+    /// Requires `undervolt_ack_sticky = true`, root, allowlisted driver, full SM lock,
+    /// and `autotune = false`. TOML key `undervolt_mv` (old name `core_voltage_mv` still accepted).
+    #[serde(rename = "undervolt_mv", alias = "core_voltage_mv")]
     pub core_voltage_mv: Option<u32>,
-    /// Explicit acknowledgment that voltage writes may be sticky until reboot on abnormal kill.
+    /// Explicit acknowledgment that voltage writes may be sticky until reboot on abnormal kill
+    /// (TOML key `undervolt_ack_sticky`; old name `core_voltage_ack_sticky` still accepted).
+    #[serde(rename = "undervolt_ack_sticky", alias = "core_voltage_ack_sticky")]
     pub core_voltage_ack_sticky: Option<bool>,
     /// Optional tested operating profile name (`max`, `balanced`, `efficiency`, `eco`, or `<name>-uv`).
     /// Resolved per GPU from its own SKU table; refused with `autotune = true` in v1.
     pub profile: Option<String>,
     /// Operand generation mode (`"stock"` default, `"eco"` opt-in low-toggle clean operands).
     pub operands: Option<String>,
-    /// Explicit OQ-069 ack allowing `--operands eco` with `--core-voltage` / `-uv` on GB202 (default false).
+    /// Explicit OQ-069 ack allowing `--operands eco` with `--undervolt` / `-uv` on GB202 (default false).
     pub allow_eco_uv: Option<bool>,
 }
 
@@ -700,10 +703,14 @@ pub struct GpuEntryConfig {
     pub core_clock_mhz: Option<u32>,
     pub core_offset_mhz: Option<i32>,
     pub mem_clock_mhz: Option<u32>,
-    /// Write `core_clock_mhz` as a full lock (min = max) instead of a cap (`--core-clock-lock`).
+    /// Write `core_clock_mhz` as a full lock (min = max) instead of a cap (`--full-clock-lock`).
+    /// TOML key `full_clock_lock` (old name `core_clock_lock` still accepted).
+    #[serde(rename = "full_clock_lock", alias = "core_clock_lock")]
     pub core_clock_lock: Option<bool>,
     /// Opt-in per-GPU NVVDD core-voltage target in mV (650..=900, 0 = unchanged).
-    /// Requires `[miner].core_voltage_ack_sticky = true`, root, full SM lock, and autotune off.
+    /// Requires `[miner].undervolt_ack_sticky = true`, root, full SM lock, and autotune off.
+    /// TOML key `undervolt_mv` (old name `core_voltage_mv` still accepted).
+    #[serde(rename = "undervolt_mv", alias = "core_voltage_mv")]
     pub core_voltage_mv: Option<u32>,
     /// Accepted for old configs; has no effect (user-set offsets are never refused).
     #[serde(default)]
@@ -740,12 +747,67 @@ pub fn load_config_auto(path: &Path) -> Result<LoadedConfig> {
 
     let parsed: MinerConfigFile = toml::from_str(&raw)
         .with_context(|| format!("invalid unified fp8-miner.toml in {}", path.display()))?;
+    for note in deprecated_toml_keys(&value) {
+        eprintln!("[fp8-miner] WARN: {}: {note}", path.display());
+    }
     crate::dev_fee::validate_toml_dev_fee_pct(parsed.fee.percent)?;
     parsed
         .miner
         .power_save_hooks()
         .with_context(|| format!("invalid power-save hooks in {}", path.display()))?;
     Ok(LoadedConfig::Unified(parsed))
+}
+
+/// Old `fp8-miner.toml` keys renamed on 2026-12-13 (`(section, old, new)`). The old
+/// names still load (serde aliases); [`load_config_auto`] prints one warning per old name.
+const RENAMED_TOML_KEYS: &[(&str, &str, &str)] = &[
+    ("miner", "core_voltage_mv", "undervolt_mv"),
+    ("miner", "core_voltage_ack_sticky", "undervolt_ack_sticky"),
+    ("gpus", "core_voltage_mv", "undervolt_mv"),
+    ("gpus", "core_clock_lock", "full_clock_lock"),
+];
+
+/// Deprecation notes for old key names in a unified config (one note per old name, however
+/// often it appears).
+pub fn deprecated_toml_keys(value: &toml::Value) -> Vec<String> {
+    let mut notes: Vec<String> = Vec::new();
+    let mut push = |note: String| {
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    };
+    let tables: Vec<(&str, &toml::Table)> = {
+        let mut t = Vec::new();
+        if let Some(root) = value.as_table() {
+            t.push(("", root));
+            if let Some(m) = root.get("miner").and_then(|v| v.as_table()) {
+                t.push(("miner", m));
+            }
+            if let Some(gpus) = root.get("gpus").and_then(|v| v.as_array()) {
+                t.extend(
+                    gpus.iter()
+                        .filter_map(|g| g.as_table())
+                        .map(|g| ("gpus", g)),
+                );
+            }
+        }
+        t
+    };
+    for (section, table) in tables {
+        let prefix = match section {
+            "" => String::new(),
+            "gpus" => "[[gpus]] ".to_string(),
+            other => format!("[{other}] "),
+        };
+        for (sec, old, new) in RENAMED_TOML_KEYS {
+            if *sec == section && table.contains_key(*old) {
+                push(format!(
+                    "{prefix}`{old}` is deprecated, use `{new}` (the old name still works)"
+                ));
+            }
+        }
+    }
+    notes
 }
 
 #[derive(Debug, Clone, Default)]
@@ -782,7 +844,7 @@ pub struct PerGpuOverride {
     /// Set by [`effective_mine_overrides`]: autotune runtime paths must not write an NVML
     /// core offset on this GPU (an external V/f curve is active).
     pub offset_writes_blocked: bool,
-    /// `core_clock_lock` / `--core-clock-lock`: write `core_clock_mhz` as a full lock (min = max)
+    /// `full_clock_lock` / `--full-clock-lock`: write `core_clock_mhz` as a full lock (min = max)
     /// instead of a cap, as configured (the M3 operating points need one under a memory lock).
     pub core_clock_lock: bool,
     /// Set by `mine` once the shape is known: this GPU mines an L2-resident (Tier-S) shape.
@@ -891,7 +953,7 @@ pub struct ResolvedProfileOutcome {
     pub overrides: PerGpuOverride,
     pub geometry: Option<String>,
     pub notes: Vec<String>,
-    /// True when the profile's `undervolt_mv` (not an explicit user `core_voltage_mv`) populated
+    /// True when the profile's `undervolt_mv` (not an explicit user `undervolt_mv`) populated
     /// `overrides.core_voltage_mv`.
     pub profile_supplied_undervolt: bool,
 }
@@ -1111,10 +1173,10 @@ pub fn build_per_gpu_override_map(
             default_max_temp_c,
         )?)
     };
-    let pls = expand_optional_per_gpu_u32("--power-limit", cli_power_limit, n)?;
-    let cores = expand_optional_per_gpu_u32("--core-clock", cli_core_clock, n)?;
-    let offsets = expand_optional_per_gpu_i32("--core-offset", cli_core_offset, n)?;
-    let mems = expand_optional_per_gpu_u32("--mem-clock", cli_mem_clock, n)?;
+    let pls = expand_optional_per_gpu_u32("--power-limit-w", cli_power_limit, n)?;
+    let cores = expand_optional_per_gpu_u32("--core-clock-mhz", cli_core_clock, n)?;
+    let offsets = expand_optional_per_gpu_i32("--core-offset-mhz", cli_core_offset, n)?;
+    let mems = expand_optional_per_gpu_u32("--mem-clock-mhz", cli_mem_clock, n)?;
 
     let mut map = HashMap::with_capacity(n);
     for (pos, (dev_idx, pci)) in selected_devices.iter().enumerate() {
@@ -1290,14 +1352,14 @@ power_limit_w = 450
         assert!(expand_per_gpu_csv("--gpu-share", &[40, 100], 3, 100).is_err());
 
         assert_eq!(
-            expand_optional_per_gpu_i32("--core-offset", &[-15, 180], 2).unwrap(),
+            expand_optional_per_gpu_i32("--core-offset-mhz", &[-15, 180], 2).unwrap(),
             vec![Some(-15), Some(180)]
         );
         assert_eq!(
-            expand_optional_per_gpu_i32("--core-offset", &[210], 3).unwrap(),
+            expand_optional_per_gpu_i32("--core-offset-mhz", &[210], 3).unwrap(),
             vec![Some(210), Some(210), Some(210)]
         );
-        assert!(expand_optional_per_gpu_i32("--core-offset", &[100, 200], 3).is_err());
+        assert!(expand_optional_per_gpu_i32("--core-offset-mhz", &[100, 200], 3).is_err());
     }
 
     #[test]
@@ -1690,7 +1752,7 @@ power_limit_w = 450
         // The display guard still wins.
         let p = plan_mine_tune(None, Some(1942), Some(810), Some(true), true, &l2);
         assert_eq!(p.mem_clock_mhz, None);
-        // Autotune off: applied as written either way; the M3 point (`core_clock_lock`, L2
+        // Autotune off: applied as written either way; the M3 point (`full_clock_lock`, L2
         // shape) is inside autotune's scope, so no info line for it.
         let locked = MineTuneContext {
             full_sm_lock: true,
@@ -1716,7 +1778,7 @@ power_limit_w = 450
         std::fs::write(
             &path,
             "[[pools]]\nurl = \"stratum+tcp://127.0.0.1:3333\"\nwallet = \"prl1test.rig\"\n\n\
-             [[gpus]]\ndevice = 0\ncore_clock_mhz = 1942\ncore_clock_lock = true\nmem_clock_mhz = 810\n\n\
+             [[gpus]]\ndevice = 0\ncore_clock_mhz = 1942\nfull_clock_lock = true\nmem_clock_mhz = 810\n\n\
              [[gpus]]\ndevice = 1\ncore_clock_mhz = 1942\n",
         )
         .unwrap();

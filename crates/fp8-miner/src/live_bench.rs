@@ -296,7 +296,7 @@ pub fn run_live_bench(cfg: LiveBenchConfig) -> Result<()> {
     if clock_guard.is_core_voltage_applied(cfg.device) {
         let rep = crate::canary::run_selftest(cfg.device)?;
         eprintln!(
-            "[core-voltage][gpu={} pci={canonical_pci}] post-apply selftest PASS (B200 0-ULP + Layer A {}/{} SMs + Layer B DMR)",
+            "[undervolt][gpu={} pci={canonical_pci}] post-apply selftest PASS (B200 0-ULP + Layer A {}/{} SMs + Layer B DMR)",
             cfg.device, rep.layer_a_canary.raw.sms_tested, rep.layer_a_canary.raw.sm_count
         );
     }

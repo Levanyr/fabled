@@ -124,7 +124,7 @@ struct PendingClockRestore {
     pci_bus_id: String,
     orig_pl_mw: Option<u32>,
     orig_core_offset_mhz: Option<i32>,
-    /// The SM clock the miner capped or locked (`--core-clock`).
+    /// The SM clock the miner capped or locked (`--core-clock-mhz`).
     core_lock_mhz: Option<u32>,
     /// `true` when `core_lock_mhz` is a full SM lock (min = max), not a cap.
     full_core_lock: bool,
@@ -132,13 +132,13 @@ struct PendingClockRestore {
     applied_core_offset_mhz: Option<i32>,
     /// OQ-043: `true` once offset 0 has already been written before drain.
     oq043_offset_zeroed: bool,
-    /// A memory clock lock the user configured (`--mem-clock` / `mem_clock_mhz`).
+    /// A memory clock lock the user configured (`--mem-clock-mhz` / `mem_clock_mhz`).
     static_locked_mem: bool,
     /// `--power-save` on this GPU: released on exit only if the miner holds the lock.
     power_save: Option<PowerSaveExit>,
     /// D12: LACT profile re-applied last (an NVML offset replaced its curve).
     lact_profile: Option<String>,
-    /// Opt-in `--core-voltage` preimage for the voltage restore (`rail cap -> curve shift -> rail floor`).
+    /// Opt-in `--undervolt` preimage for the voltage restore (`rail cap -> curve shift -> rail floor`).
     core_voltage_preimage: Option<CoreVoltagePreimage>,
 }
 
@@ -404,7 +404,7 @@ struct GpuClockRestoreEntry {
     lact_profile: Option<String>,
     owner: String,
     core_voltage_preimage: Option<CoreVoltagePreimage>,
-    /// True whenever `--core-voltage` is active (applied or pending deferred apply) on this GPU.
+    /// True whenever `--undervolt` is active (applied or pending deferred apply) on this GPU.
     /// Blocks any runtime positive core-offset write (Batch 9 Step 1, OQ-054).
     core_voltage_active: bool,
     /// True when this GPU is a low-floor die (stock rail floor < 800 mV, e.g. GB206 / RTX 5060 Ti).
@@ -424,7 +424,7 @@ impl GpuClockRestoreEntry {
 }
 
 /// Releases a GPU's memory clock lock on exit, quarantine or a forced exit, but only one the
-/// miner set (Audit M2): the user's own `--mem-clock` lock, or the `--power-save` lock while the
+/// miner set (Audit M2): the user's own `--mem-clock-mhz` lock, or the `--power-save` lock while the
 /// miner holds it (on the hook route by running `power_save_off_cmd`, never an NVML reset). A
 /// power-save GPU is retired first, so the watchdog cannot lock it again after this. `before`
 /// runs first, only when there is a lock to release (the OQ-032 steps; a failure there leaves the
@@ -458,7 +458,7 @@ struct ExitRestore<'a> {
     dev_idx: i32,
     orig_pl_mw: Option<u32>,
     orig_core_offset_mhz: Option<i32>,
-    /// The SM clock the miner capped or locked (`--core-clock`).
+    /// The SM clock the miner capped or locked (`--core-clock-mhz`).
     core_lock_mhz: Option<u32>,
     static_locked_mem: bool,
     power_save: Option<&'a PowerSaveExit>,
@@ -467,7 +467,7 @@ struct ExitRestore<'a> {
 }
 
 /// Exit, quarantine and forced-exit restore of one GPU; returns `(restored_items, voltage_verified)`.
-/// When `--core-voltage` was applied, strictly follows design §2.2 step 4:
+/// When `--undervolt` was applied, strictly follows design §2.2 step 4:
 /// 1. OQ-043: ensure NVML core offset is 0 while the SM lock is still held.
 /// 2. Restore voltage (rail cap -> curve shift -> rail floor) + readback check.
 /// 3. Run existing `release_ops` (`SmCap -> MemReset -> SmRelease -> orig_offset`), PL, LACT.
@@ -628,7 +628,7 @@ impl MinerClockGuards {
             crate::restore_journal::clear(&entry.pci_bus_id);
         } else {
             warn!(
-                "[fp8-miner][gpu={}] WARN: keeping pending_restore journal for pci={} because core-voltage restore did not verify — reboot recommended",
+                "[fp8-miner][gpu={}] WARN: keeping pending_restore journal for pci={} because undervolt restore did not verify — reboot recommended",
                 entry.dev_idx, entry.pci_bus_id
             );
         }
@@ -650,7 +650,7 @@ impl MinerClockGuards {
         owner: &str,
     ) -> Result<Self> {
         // Pre-flight fail-closed policy + GB206 offset guard check for any GPU requesting
-        // `--core-voltage` BEFORE writing any NVML clock, offset, power limit, or voltage control.
+        // `--undervolt` BEFORE writing any NVML clock, offset, power limit, or voltage control.
         let is_root = crate::core_voltage::is_effective_root();
         let mut prechecked_probes: HashMap<i32, crate::core_voltage::CoreVoltageProbe> =
             HashMap::new();
@@ -667,7 +667,7 @@ impl MinerClockGuards {
                     false,
                 )
                 .with_context(|| {
-                    format!("GPU [{dev_idx}] (pci={pci}) --core-voltage {target_mv} mV")
+                    format!("GPU [{dev_idx}] (pci={pci}) --undervolt {target_mv} mV")
                 })?;
                 if let Some(probe) = crate::core_voltage::precheck_offset_guard_live(
                     pci,
@@ -676,10 +676,10 @@ impl MinerClockGuards {
                     true,
                 )
                 .with_context(|| {
-                    format!("GPU [{dev_idx}] (pci={pci}) --core-voltage {target_mv} mV")
+                    format!("GPU [{dev_idx}] (pci={pci}) --undervolt {target_mv} mV")
                 })? {
                     crate::core_voltage::resolve_voff_mode(ov.voff_mode, &probe).with_context(
-                        || format!("GPU [{dev_idx}] (pci={pci}) --core-voltage {target_mv} mV"),
+                        || format!("GPU [{dev_idx}] (pci={pci}) --undervolt {target_mv} mV"),
                     )?;
                     prechecked_probes.insert(*dev_idx, probe);
                 }
@@ -710,7 +710,7 @@ impl MinerClockGuards {
                     .is_some_and(|ov| ov.core_voltage_mv.is_some())
             });
             if any_cv {
-                anyhow::bail!("NVML unavailable; refusing --core-voltage");
+                anyhow::bail!("NVML unavailable; refusing --undervolt");
             }
             warn!(
                 "[fp8-miner] warning: NVML unavailable; cannot apply per-GPU clock/power overrides"
@@ -789,7 +789,7 @@ impl MinerClockGuards {
                             session.set_power_limit_mw(&handle, pl_w.saturating_mul(1000))
                         {
                             warn!(
-                                "[fp8-miner] warning: GPU [{dev_idx}] --power-limit {pl_w}W failed: {e}"
+                                "[fp8-miner] warning: GPU [{dev_idx}] --power-limit-w {pl_w}W failed: {e}"
                             );
                         } else {
                             orig_pl_mw = Some(cur_mw);
@@ -800,7 +800,7 @@ impl MinerClockGuards {
                     }
                     Err(e) => {
                         warn!(
-                            "[fp8-miner] warning: GPU [{dev_idx}] REFUSED --power-limit {pl_w}W: unable to read original NVML power limit for safe restoration (rc={e})"
+                            "[fp8-miner] warning: GPU [{dev_idx}] REFUSED --power-limit-w {pl_w}W: unable to read original NVML power limit for safe restoration (rc={e})"
                         );
                     }
                 }
@@ -810,7 +810,7 @@ impl MinerClockGuards {
             // internal test notes): under autotune a core clock that comes
             // with a memory lock is applied as a full lock (min = max); without autotune the tune
             // is applied as configured and the miner warns.
-            // `core_clock_lock` (as configured, with or without autotune) also locks it fully.
+            // `full_clock_lock` (as configured, with or without autotune) also locks it fully.
             let full_core_lock = (autotune && plan.mem_clock_mhz.is_some()) || ov.core_clock_lock;
             let core_kind = |full: bool| {
                 if full { "lock (min = max)" } else { "cap" }
@@ -842,7 +842,7 @@ impl MinerClockGuards {
                 let switch = mem_switch_ops(cur, Some(mem_mhz), final_sm, None, offset_writable);
                 if switch.offset_kept {
                     warn!(
-                        "[fp8-miner] WARNING: GPU [{dev_idx}] --mem-clock {mem_mhz} MHz not applied: the NVML core offset ({cur_off:?} MHz) could not be read or may not be set to 0 first (OQ-032: a memory clock switch under a core offset halted the GPU once)"
+                        "[fp8-miner] WARNING: GPU [{dev_idx}] --mem-clock-mhz {mem_mhz} MHz not applied: the NVML core offset ({cur_off:?} MHz) could not be read or may not be set to 0 first (OQ-032: a memory clock switch under a core offset halted the GPU once)"
                     );
                 } else {
                     let mut w = NvmlClockWriter {
@@ -852,7 +852,7 @@ impl MinerClockGuards {
                     };
                     match apply_ops(&mut w, cur, &switch.ops) {
                         Err(f) => warn!(
-                            "[fp8-miner] warning: GPU [{dev_idx}] --mem-clock {mem_mhz} MHz failed: {f}"
+                            "[fp8-miner] warning: GPU [{dev_idx}] --mem-clock-mhz {mem_mhz} MHz failed: {f}"
                         ),
                         Ok(after) => {
                             static_locked_mem = true;
@@ -881,12 +881,12 @@ impl MinerClockGuards {
                     }
                 }
             }
-            // No memory lock: the SM clock is a cap, or a full lock with `core_clock_lock`.
+            // No memory lock: the SM clock is a cap, or a full lock with `full_clock_lock`.
             if !static_locked_mem && let Some(core_mhz) = ov.core_clock_mhz {
                 let min_mhz = if ov.core_clock_lock { core_mhz } else { 210 };
                 if let Err(e) = session.set_gpu_locked_clocks(&handle, min_mhz, core_mhz) {
                     warn!(
-                        "[fp8-miner] warning: GPU [{dev_idx}] --core-clock {core_mhz} MHz failed: {e}"
+                        "[fp8-miner] warning: GPU [{dev_idx}] --core-clock-mhz {core_mhz} MHz failed: {e}"
                     );
                 } else {
                     core_lock_mhz = Some(core_mhz);
@@ -899,9 +899,9 @@ impl MinerClockGuards {
             }
             if !full_core_lock && static_locked_mem {
                 warn!(
-                    "[fp8-miner][gpu={dev_idx} pci={pci}] WARNING: the memory clock is locked without a full SM clock lock{}; on this GPU that can drop the L2 clock and cost TH/s (up to 30 % at 810 MHz). Set --core-clock with --core-clock-lock (TOML core_clock_lock = true) or use --autotune",
+                    "[fp8-miner][gpu={dev_idx} pci={pci}] WARNING: the memory clock is locked without a full SM clock lock{}; on this GPU that can drop the L2 clock and cost TH/s (up to 30 % at 810 MHz). Set --core-clock-mhz with --full-clock-lock (TOML full_clock_lock = true) or use --autotune",
                     if ov.core_clock_mhz.is_some() {
-                        " (--core-clock is applied as a cap)"
+                        " (--core-clock-mhz is applied as a cap)"
                     } else {
                         ""
                     }
@@ -970,7 +970,7 @@ impl MinerClockGuards {
                     lact_profile: lact_profile.clone(),
                     ..Default::default()
                 };
-                // Register clocks immediately so if --core-voltage fails below, dropping `guard_out`
+                // Register clocks immediately so if --undervolt fails below, dropping `guard_out`
                 // cleanly restores all NVML clocks already applied on this GPU.
                 if let Ok(mut pending) = pending_clock_restores().lock() {
                     pending.push(PendingClockRestore {
@@ -1020,7 +1020,7 @@ impl MinerClockGuards {
                     // Confirm the full SM lock actually succeeded before applying voltage.
                     let Some(lock_mhz) = core_lock_mhz.filter(|_| applied_full_core_lock) else {
                         anyhow::bail!(
-                            "GPU [{dev_idx}] (pci={pci}): REFUSED --core-voltage {target_mv} mV because the full SM clock lock was not applied"
+                            "GPU [{dev_idx}] (pci={pci}): REFUSED --undervolt {target_mv} mV because the full SM clock lock was not applied"
                         );
                     };
                     let floor_mv = prechecked_probes.get(dev_idx).map_or(0.0, |p| {
@@ -1042,7 +1042,7 @@ impl MinerClockGuards {
 
                     if effective_voff == crate::core_voltage::EffectiveVoffMode::Curve {
                         info!(
-                            "[core-voltage][gpu={dev_idx} pci={pci}] curve-mode immediate apply ({die_kind}, voff-mode={}->{effective_voff}, stock rail floor={floor_mv:.1} mV): reading the runtime V/f curve after offset+lock before applying {target_mv} mV at lock {lock_mhz} MHz",
+                            "[undervolt][gpu={dev_idx} pci={pci}] curve-mode immediate apply ({die_kind}, voff-mode={}->{effective_voff}, stock rail floor={floor_mv:.1} mV): reading the runtime V/f curve after offset+lock before applying {target_mv} mV at lock {lock_mhz} MHz",
                             ov.voff_mode
                         );
                         let res = crate::core_voltage::apply_live_curve(
@@ -1070,7 +1070,7 @@ impl MinerClockGuards {
                         match res {
                             Ok((pre, plan, f_at_cap)) => {
                                 ok!(
-                                    "[core-voltage][gpu={dev_idx} pci={pci}] curve-mode applied {target_mv} mV: V_status={:.1} mV, shift={} uV ({:.2} mV, capped={}), post-readback F(cap)={} MHz >= lock {} MHz",
+                                    "[undervolt][gpu={dev_idx} pci={pci}] curve-mode applied {target_mv} mV: V_status={:.1} mV, shift={} uV ({:.2} mV, capped={}), post-readback F(cap)={} MHz >= lock {} MHz",
                                     f64::from(plan.v_status_uv) / 1000.0,
                                     plan.shift_uv,
                                     f64::from(plan.shift_uv) / 1000.0,
@@ -1103,7 +1103,7 @@ impl MinerClockGuards {
                                     return Err(err);
                                 }
                                 warn!(
-                                    "WARN: [core-voltage][gpu={dev_idx} pci={pci}] curve-mode undervolt refused ({msg}); fail-closed, continuing at stock voltage"
+                                    "WARN: [undervolt][gpu={dev_idx} pci={pci}] curve-mode undervolt refused ({msg}); fail-closed, continuing at stock voltage"
                                 );
                                 let mut restores =
                                     guard_out.restores.lock().unwrap_or_else(|e| e.into_inner());
@@ -1123,7 +1123,7 @@ impl MinerClockGuards {
                         // clipped SM clock by 135 MHz). Zero voltage writes / journal voltage fields
                         // until the loaded sample completes.
                         ok!(
-                            "[core-voltage][gpu={dev_idx} pci={pci}] deferred loaded-ref apply ({die_kind}, voff-mode={}->{effective_voff}, stock rail floor={floor_mv:.1} mV): mining at stock voltage for 15 s warm-up + 5 s loaded sample before applying {target_mv} mV at lock {lock_mhz} MHz",
+                            "[undervolt][gpu={dev_idx} pci={pci}] deferred loaded-ref apply ({die_kind}, voff-mode={}->{effective_voff}, stock rail floor={floor_mv:.1} mV): mining at stock voltage for 15 s warm-up + 5 s loaded sample before applying {target_mv} mV at lock {lock_mhz} MHz",
                             ov.voff_mode
                         );
                         let mut restores =
@@ -1273,7 +1273,7 @@ impl MinerClockGuards {
         };
         if entry.core_voltage_active && entry.core_voltage_low_floor && off > 0 {
             warn!(
-                "[core-voltage][gpu={dev_idx} pci={}] REFUSED idle-resume core offset {off:+} MHz on low-floor die while --core-voltage is active (OQ-054)",
+                "[undervolt][gpu={dev_idx} pci={}] REFUSED idle-resume core offset {off:+} MHz on low-floor die while --undervolt is active (OQ-054)",
                 entry.pci_bus_id
             );
             entry.oq043_offset_zeroed = false;
@@ -1297,7 +1297,7 @@ impl MinerClockGuards {
         }
     }
 
-    /// Returns `true` when `--core-voltage` has already been written on `dev_idx` (immediate apply
+    /// Returns `true` when `--undervolt` has already been written on `dev_idx` (immediate apply
     /// on GB202/GB203, or after deferred loaded-reference apply completes on GB206).
     pub(crate) fn is_core_voltage_applied(&self, dev_idx: i32) -> bool {
         let guard = self.restores.lock().unwrap_or_else(|e| e.into_inner());
@@ -1331,7 +1331,7 @@ impl MinerClockGuards {
         )
     }
 
-    /// Marks deferred `--core-voltage` as skipped on `dev_idx` (stock clock gate did not pass;
+    /// Marks deferred `--undervolt` as skipped on `dev_idx` (stock clock gate did not pass;
     /// zero voltage writes performed, mining continues at stock voltage).
     pub(crate) fn mark_deferred_core_voltage_skipped(&self, dev_idx: i32) {
         let mut guard = self.restores.lock().unwrap_or_else(|e| e.into_inner());
@@ -1341,7 +1341,7 @@ impl MinerClockGuards {
         }
     }
 
-    /// Applies the deferred loaded-reference `--core-voltage` on a low-floor die (Batch 9 Step 2).
+    /// Applies the deferred loaded-reference `--undervolt` on a low-floor die (Batch 9 Step 2).
     /// Caller MUST have drained the GPU burst queue first. Persists `RestoreJournal` with RM
     /// voltage preimage BEFORE the first hardware write.
     pub(crate) fn apply_deferred_core_voltage(
@@ -1356,9 +1356,10 @@ impl MinerClockGuards {
                 .iter_mut()
                 .find(|e| e.dev_idx == dev_idx)
                 .ok_or_else(|| anyhow::anyhow!("GPU [{dev_idx}] has no clock restore entry"))?;
-            let plan = entry.deferred_core_voltage.take().ok_or_else(|| {
-                anyhow::anyhow!("GPU [{dev_idx}] has no deferred core-voltage plan")
-            })?;
+            let plan = entry
+                .deferred_core_voltage
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("GPU [{dev_idx}] has no deferred undervolt plan"))?;
             (entry.pci_bus_id.clone(), plan)
         };
         let pre = crate::core_voltage::apply_live_with_loaded_ref(
@@ -1385,7 +1386,7 @@ impl MinerClockGuards {
         )
         .with_context(|| {
             format!(
-                "GPU [{dev_idx}] (pci={pci}) deferred --core-voltage {} mV failed",
+                "GPU [{dev_idx}] (pci={pci}) deferred --undervolt {} mV failed",
                 plan.target_mv
             )
         })?;
@@ -1409,7 +1410,7 @@ impl MinerClockGuards {
     }
 
     /// Runtime-guarded core offset write (Batch 9 Step 1): blocks any positive offset write while
-    /// `--core-voltage` is active on this GPU so no future runtime path can break OQ-054 silently.
+    /// `--undervolt` is active on this GPU so no future runtime path can break OQ-054 silently.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn set_runtime_core_offset_mhz(&self, dev_idx: i32, offset_mhz: i32) -> Result<()> {
         let guard = self.restores.lock().unwrap_or_else(|e| e.into_inner());
@@ -1472,10 +1473,10 @@ impl Drop for MinerClockGuards {
     }
 }
 
-/// Runs the Batch 9 Step 2 deferred loaded-reference `--core-voltage` warm-up + 5 Hz sampling
+/// Runs the Batch 9 Step 2 deferred loaded-reference `--undervolt` warm-up + 5 Hz sampling
 /// + apply + post-apply selftest loop on a synchronous `GpuPipeline` (`bench-pipeline` / `bench`).
 ///
-/// No-op on high-floor dies (GB202/GB203, which already applied at startup) or when `--core-voltage`
+/// No-op on high-floor dies (GB202/GB203, which already applied at startup) or when `--undervolt`
 /// is not active. If `stop_requested()` becomes true during warm-up or sampling (e.g. SIGINT),
 /// returns immediately with ZERO voltage writes and ZERO journal voltage fields.
 pub(crate) fn run_deferred_core_voltage_for_pipeline<F>(
@@ -1543,7 +1544,7 @@ where
                     match apply_and_verify {
                         Ok(rep) => {
                             warn!(
-                                "[core-voltage][gpu={device} pci={canonical_pci}] post-apply selftest PASS (B200 0-ULP + Layer A {}/{} SMs + Layer B DMR)",
+                                "[undervolt][gpu={device} pci={canonical_pci}] post-apply selftest PASS (B200 0-ULP + Layer A {}/{} SMs + Layer B DMR)",
                                 rep.layer_a_canary.raw.sms_tested, rep.layer_a_canary.raw.sm_count
                             );
                         }
@@ -1897,7 +1898,7 @@ pub(crate) fn mem_clock_is_low(mem_mhz: Option<u32>) -> Option<bool> {
 }
 
 /// Picks the round shape from the memory clock the GPU actually runs, whoever set it (our
-/// profiles, `--mem-clock`, autotune, LACT, Afterburner, HiveOS). It never changes a clock.
+/// profiles, `--mem-clock-mhz`, autotune, LACT, Afterburner, HiveOS). It never changes a clock.
 /// The memory clock is sampled while the GPU mines (idle reads P8 and says nothing); a switch
 /// needs [`Self::STREAK`] samples in a row of the other regime, [`Self::POLL`] apart, and at
 /// least [`Self::SETTLE`] after the last switch, so a dev-fee or job switch never flaps it.
@@ -3802,7 +3803,7 @@ pub fn run_miner(cfg: MineConfig) -> Result<MinerExitStatus> {
                     || gpu_ov_for_vf
                         .as_ref()
                         .is_some_and(|o| o.require_startup_canary);
-                // Mandatory post-apply Layer A + 0-ULP selftest gate when --core-voltage was
+                // Mandatory post-apply Layer A + 0-ULP selftest gate when --undervolt was
                 // applied at startup (GB202/GB203, design §3): runs BEFORE any share can be
                 // produced or submitted. Low-floor dies (GB206) run this gate immediately after
                 // their deferred loaded-reference apply completes.
@@ -3810,7 +3811,7 @@ pub fn run_miner(cfg: MineConfig) -> Result<MinerExitStatus> {
                     match crate::canary::run_selftest(dev_idx) {
                         Ok(rep) => {
                             info!(
-                                "[core-voltage][gpu={dev_idx} pci={canonical_pci}] post-apply selftest PASS (B200 0-ULP + Layer A {}/{} SMs + Layer B DMR)",
+                                "[undervolt][gpu={dev_idx} pci={canonical_pci}] post-apply selftest PASS (B200 0-ULP + Layer A {}/{} SMs + Layer B DMR)",
                                 rep.layer_a_canary.raw.sms_tested,
                                 rep.layer_a_canary.raw.sm_count
                             );
@@ -3819,7 +3820,7 @@ pub fn run_miner(cfg: MineConfig) -> Result<MinerExitStatus> {
                             clock_guards_w.zero_offset_before_drain(dev_idx);
                             clock_guards_w.restore_gpu(dev_idx);
                             let msg = format!(
-                                "GPU [{dev_idx}] (pci={canonical_pci}) post-apply --core-voltage selftest FAILED: {e:#}"
+                                "GPU [{dev_idx}] (pci={canonical_pci}) post-apply --undervolt selftest FAILED: {e:#}"
                             );
                             let decision = fault_tracker_w
                                 .lock()
@@ -4136,7 +4137,7 @@ pub fn run_miner(cfg: MineConfig) -> Result<MinerExitStatus> {
                 };
 
                 while !should_stop(&stop_w) {
-                    // Batch 9 Step 2: deferred loaded-reference `--core-voltage` on low-floor dies
+                    // Batch 9 Step 2: deferred loaded-reference `--undervolt` on low-floor dies
                     // (GB206, stock rail floor < 800 mV). Warm up 15 s under load, sample SM clock + rail
                     // voltage at 5 Hz for 5 s, then drain -> apply A->B->C -> post-apply selftest.
                     if let Some(sampler) = deferred_cv.as_mut() {
@@ -4187,7 +4188,7 @@ pub fn run_miner(cfg: MineConfig) -> Result<MinerExitStatus> {
                                     match apply_and_verify {
                                         Ok(rep) => {
                                             info!(
-                                                "[core-voltage][gpu={dev_idx} pci={canonical_pci}] post-apply selftest PASS (B200 0-ULP + Layer A {}/{} SMs + Layer B DMR)",
+                                                "[undervolt][gpu={dev_idx} pci={canonical_pci}] post-apply selftest PASS (B200 0-ULP + Layer A {}/{} SMs + Layer B DMR)",
                                                 rep.layer_a_canary.raw.sms_tested,
                                                 rep.layer_a_canary.raw.sm_count
                                             );
@@ -4196,7 +4197,7 @@ pub fn run_miner(cfg: MineConfig) -> Result<MinerExitStatus> {
                                             clock_guards_w.zero_offset_before_drain(dev_idx);
                                             clock_guards_w.restore_gpu(dev_idx);
                                             let msg = format!(
-                                                "GPU [{dev_idx}] (pci={canonical_pci}) deferred --core-voltage apply/selftest FAILED: {e:#}"
+                                                "GPU [{dev_idx}] (pci={canonical_pci}) deferred --undervolt apply/selftest FAILED: {e:#}"
                                             );
                                             let decision = fault_tracker_w
                                                 .lock()
@@ -4784,14 +4785,14 @@ pub fn run_miner(cfg: MineConfig) -> Result<MinerExitStatus> {
                                 )
                             };
 
-                            // Design §3: when --core-voltage is active, ANY SDC canary fault
+                            // Design §3: when --undervolt is active, ANY SDC canary fault
                             // immediately escalates to quarantine + full OQ-043 + voltage restore
                             // (never keep hashing undervolted after a fault).
                             let outcome = match outcome {
                                 VfBackoffOutcome::ObservedOnly { detail } if core_voltage_active => {
                                     VfBackoffOutcome::EscalateFatal {
                                         reason: format!(
-                                            "--core-voltage active: SDC canary fault ({detail}); refusing to continue hashing undervolted"
+                                            "--undervolt active: SDC canary fault ({detail}); refusing to continue hashing undervolted"
                                         ),
                                     }
                                 }
@@ -6720,7 +6721,7 @@ mod tests {
         assert!(locked.ownership.lock_with(&stop, || Ok(())).is_err());
         assert!(!locked.ownership.is_owned());
 
-        // The user's own `--mem-clock` lock is always restored.
+        // The user's own `--mem-clock-mhz` lock is always restored.
         assert_eq!(
             release_mem_lock_on_exit(true, None, &mut no_steps, &mut reset),
             Some(Ok(()))
@@ -6797,7 +6798,7 @@ mod tests {
             guards.set_runtime_core_offset_mhz(1, 100).unwrap_err()
         );
         assert!(
-            err.contains("REFUSED") && err.contains("core-voltage"),
+            err.contains("REFUSED") && err.contains("undervolt"),
             "{err}"
         );
 
