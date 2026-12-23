@@ -1,4 +1,9 @@
-# Fabled
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/fabled-logo-dark.svg">
+    <img src="docs/img/fabled-logo.svg" alt="Fabled" width="300">
+  </picture>
+</h1>
 
 High-efficiency FP8 GPU miner for the Pearl (PRL) network, written in Rust, for NVIDIA
 Blackwell GPUs (`sm_120`).
