@@ -2,6 +2,10 @@
 
 This directory contains the standard HiveOS custom miner integration scripts for **Fabled** (`fp8-miner`, NVIDIA Blackwell `sm_120+` Pearl Certificate v4 FP8 miner).
 
+> **Not ready yet.** The package of `v1.0.0-rc.1` doesn't install: HiveOS stops with "Unable to
+> install miner", because of the dash in the version number. Please don't use it yet. We're
+> working on a new package. The steps below are for that one.
+
 ## Files
 
 - `h-manifest.conf` — HiveOS miner metadata (`CUSTOM_NAME`, `CUSTOM_VERSION`, API port `9191`).
@@ -11,7 +15,7 @@ This directory contains the standard HiveOS custom miner integration scripts for
 
 ## Packaging a Portable HiveOS Custom Miner Archive
 
-Most users should take the ready-made `fp8-miner-<version>-hiveos.tar.gz` from the release page.
+Once the new package is out, most users should take the ready-made one from the release page. Building your own needs the kernel library, which `v1.0.0-rc.1` was released without.
 
 HiveOS images use Ubuntu 22.04 (`glibc 2.35`) with NVIDIA `575.51+` Blackwell drivers, so a self-built binary must be built on Ubuntu 22.04 (or an equally old glibc), not on a newer distro:
 
@@ -21,14 +25,14 @@ FP8_KERNELS_PREBUILT=/path/to/libfabled_kernels.a cargo build --release -p fp8-m
 ./scripts/package_hiveos.sh --bin target/release/fp8-miner --out-dir dist
 ```
 
-This produces `dist/fp8-miner-1.0.0-rc.1-hiveos.tar.gz` (and `.sha256`) with top-level folder `fp8-miner/`, `0` dynamic CUDA `.so` dependencies, and `GLIBC <= 2.35`.
+This produces `dist/fp8-miner-<version>-hiveos.tar.gz` (and `.sha256`) with top-level folder `fp8-miner/`, `0` dynamic CUDA `.so` dependencies, and `GLIBC <= 2.35`.
 
 ## Flight Sheet Setup
 
 1. Create a HiveOS Flight Sheet with **Miner: Custom**.
-2. Set **Installation URL** to the hosted `fp8-miner-1.0.0-rc.1-hiveos.tar.gz` URL.
+2. Set **Installation URL** to the address of the new package (not the one of `v1.0.0-rc.1`).
 3. Set **Miner name**: `fp8-miner`.
-4. Set **Pool URL**: e.g. `stratum+ssl://pool.peryn.ai:3443`.
+4. Set **Pool URL**: `stratum+ssl://POOL:PORT`, with the address of a pool that accepts FP8 work.
 5. Set **Wallet and worker template**: `%WAL%.%WORKER_NAME%`.
 6. Set **Pass**: `x` (or pool options).
 7. Optional **Extra config arguments**:

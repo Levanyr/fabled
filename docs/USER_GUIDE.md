@@ -2,6 +2,8 @@
 
 **Fabled** is a 100% GPU-resident **Pearl (PRL) Certificate v4 / PIP-3 FP8** miner built specifically for **NVIDIA consumer and workstation Blackwell (`sm_120` / `sm_120a`)** GPUs.
 
+> This guide is for the download, `v1.0.0-rc.1`. A few options exist only in the newer source code on `main`; they are marked "not in `v1.0.0-rc.1`". Pearl hasn't switched to FP8 yet, so mining earns nothing today. Shorter steps for beginners: [fabledminer.dev/setup](https://fabledminer.dev/setup).
+
 ---
 
 ## 1. Hardware & Software Requirements
@@ -12,44 +14,43 @@ Fabled executes Blackwell's native 5th-generation Tensor Core block-scaled FP8 i
 
 | GPU Family | Compute Capability | Status | Default SKU Profile (Max / Balanced) | Efficiency Profile (`--preset efficiency`) | XBAR Knee Band (`P3` vs `P1`) |
 |---|---:|---|---|---|---|
-| **RTX 5090 / RTX PRO 6000 Blackwell** | `sm_120f` (`12.0`) | **Supported** | `rtx5090` (`4096x10880x5120`, `swz=5`, `96 MiB` L2, `8.00` waves) | `3840x13056x4096` (`swz=6`, `9.00` waves) | `1,350–2,160 MHz` (`P3=7,001`) |
-| **RTX 5080** | `sm_120f` (`12.0`) | **Supported** | `rtx5080` (`3072x7168x5120`, `swz=7`, `64 MiB` L2, `8.00` waves) | `2048x8064x4608` (`swz=9`, `6.00` waves) | `1,500–2,400 MHz` (`P3=7,501`) |
+| **RTX 5090** (RTX PRO 6000 Blackwell: should work, not tested yet) | `sm_120f` (`12.0`) | **Supported** | `rtx5090` (`4096x10880x5120`, `swz=5`, `96 MiB` L2, `8.00` waves) | `3840x13056x4096` (`swz=6`, `9.00` waves) | `1,350–2,160 MHz` (`P3=7,001`) |
+| **RTX 5080** | `sm_120f` (`12.0`) | Should work, not tested yet | `rtx5080` (`3072x7168x5120`, `swz=7`, `64 MiB` L2, `8.00` waves) | `2048x8064x4608` (`swz=9`, `6.00` waves) | `1,500–2,400 MHz` (`P3=7,501`) |
 | **RTX 5070 Ti** | `sm_120f` (`12.0`) | **Supported** | `rtx5070ti` (`2560x5376x5120`, `swz=7`, `48 MiB` L2, `6.00` waves) | `1792x6400x4608` (`swz=10`, `5.00` waves) | `1,500–2,340 MHz` |
-| **RTX 5070** | `sm_120f` (`12.0`) | **Supported** | `rtx5070` (`2048x5376x5120`, `swz=6`, `48 MiB` L2, `7.00` waves) | `1536x6144x4608` (`swz=8`, `6.00` waves) | `1,500–2,460 MHz` |
-| **RTX 5060 Ti 16 GB / 8 GB** | `sm_120f` (`12.0`) | **Supported** | `rtx5060ti_16gb` / `rtx5060ti_8gb` (`1536x3840x5120`, `swz=6`, `32 MiB` L2, `5.00` waves) | `1536x4608x4096` (`swz=6`, `6.00` waves) | `1,500–2,400 MHz` |
+| **RTX 5070** | `sm_120f` (`12.0`) | Should work, not tested yet | `rtx5070` (`2048x5376x5120`, `swz=6`, `48 MiB` L2, `7.00` waves) | `1536x6144x4608` (`swz=8`, `6.00` waves) | `1,500–2,460 MHz` |
+| **RTX 5060 Ti 16 GB / 8 GB** | `sm_120f` (`12.0`) | **Supported** (measured on 8 GB cards) | `rtx5060ti_16gb` / `rtx5060ti_8gb` (`1536x3840x5120`, `swz=6`, `32 MiB` L2, `5.00` waves) | `1536x4608x4096` (`swz=6`, `6.00` waves) | `1,500–2,400 MHz` |
 | RTX 40-series (Ada `sm_89`), RTX 30-series (Ampere `sm_86`), Hopper (`sm_90`) | `< 12.0` | **Not Supported** | Missing `sm_120` `kind::mxf8f6f4` `QMMA.SF` hardware | — | — |
 
 > **Mixed-GPU & 8 GB / PCIe x1 Riser Support:** All 6 consumer Blackwell SKU profiles are embedded and dispatched automatically by each card's `(SM, L2, VRAM)` hardware signature, so mixed rigs (including RTX 5060 Ti 16 GB vs. 8 GB) get SM-exact zero-tail-wave geometries automatically. All GPU state is allocated in one 256B-aligned VRAM arena (`~46–155 MiB` static VRAM, **0 B** C-matrix VRAM, **0 B** steady-state PCIe traffic), so PCIe x1 risers and 8 GB GPUs run at full speed.
 
-### Operating System & Toolchain Requirements
+### Operating System & Driver Requirements
 
-- **Linux (`x86_64`) — Primary / Recommended:** NVIDIA driver `570+` (Blackwell `sm_120a`), CUDA Toolkit `12.8+` or `13.x`, Rust `stable`, `g++`, `ar`.
-- **Windows 11 + WSL2 (`x86_64`) — Supported:** Build and run inside Ubuntu/Arch WSL2 using the Windows NVIDIA Blackwell WDDM driver pass-through (set power/clock limits on the Windows host).
-- **Windows Native (MSVC) / macOS:** Not supported.
+- **Linux (`x86_64`):** glibc `2.35` or newer, such as Ubuntu 22.04, and NVIDIA driver `575.51` or newer. RTX 50 cards need the driver with open kernel modules. You don't need to install CUDA or Rust.
+- **Windows and WSL2:** not tested yet, so we can't help with them.
+- **HiveOS:** the package of `v1.0.0-rc.1` doesn't install yet (see [HiveOS](#hiveos)).
+- **macOS:** not supported.
 
 ---
 
 ## 2. Two-Minute Quickstart
 
-### Build from Source
+### Download the Miner
+
+Download `fp8-miner` and `fp8-miner.sha256` from the [Releases](https://github.com/Levanyr/fabled/releases) page, then:
 
 ```bash
-git clone --recurse-submodules https://github.com/Levanyr/fabled.git
-cd fabled
-# Download libfabled_kernels.a and libfabled_kernels.a.sha256 from the release page, then:
-FP8_KERNELS_PREBUILT=/path/to/libfabled_kernels.a cargo build --release -p fp8-miner
+sha256sum -c fp8-miner.sha256
+chmod +x fp8-miner
 ```
 
-Most users should download the prebuilt release binary or the HiveOS package instead.
-
-> **Paths with spaces:** If your checkout path contains spaces, configure a space-free `target-dir` in `.cargo/config.toml` (e.g. `~/.cache/fp8-engine-target`) so `tikv-jemalloc-sys` compiles cleanly.
+You can't build a working miner from source yet: `v1.0.0-rc.1` was released without the kernel library (`libfabled_kernels.a`) that the build needs. It comes with a later release. See [Build from source](../README.md#build-from-source).
 
 ### Step 1 — Run the Hardware 0-ULP Self-Test (Mandatory Before Mining)
 
 Validate native `sm_120a` `QMMA.SF` bit-exact parity against Pearl's upstream `Device::B200` verifier, `16x32` & `4x128` Certificate v4 openings, and NVML PCI-Bus-ID binding:
 
 ```bash
-./target/release/fp8-miner selftest --all
+./fp8-miner selftest --all
 ```
 
 Every GPU should print `[PASS]` with 0-ULP checksum parity and verified `16x32` / `4x128` hits.
@@ -59,66 +60,56 @@ Every GPU should print `[PASS]` with 0-ULP checksum parity and verified `16x32` 
 **Option A — 1-line CLI (implicit `mine`):**
 
 ```bash
-./target/release/fp8-miner \
-  -o stratum+ssl://pool.peryn.ai:3443 \
+./fp8-miner \
+  -o stratum+ssl://POOL:PORT \
   -u YOUR_PRL_WALLET.rig01
 ```
 
 **Option B — Interactive `fp8-miner init` wizard (`fp8-miner.toml`):**
 
 ```bash
-./target/release/fp8-miner init
-./target/release/fp8-miner -c fp8-miner.toml
+./fp8-miner init
+./fp8-miner -c fp8-miner.toml
 ```
 
 Need a non-interactive config for provisioning scripts?
 
 ```bash
-./target/release/fp8-miner init --non-interactive \
+./fp8-miner init --non-interactive \
   --output fp8-miner.toml \
-  -o stratum+ssl://pool.peryn.ai:3443 \
-  --failover-pool stratum+ssl://prl.kryptex.network:8048 \
+  -o stratum+ssl://POOL:PORT \
+  --failover-pool stratum+ssl://BACKUP:PORT \
   -u YOUR_PRL_WALLET.rig01 \
   --preset balanced
 ```
 
 ---
 
-## 3. Verified Copy-Paste Pool & Solo Examples
+## 3. Pool & Solo Examples
 
 Fabled's full-duplex Stratum v4 actor natively supports TLS (`rustls` + `webpki-roots`), automatic `zstd` (`plain_proof_zst`) / `gzip` (`v2`) / `plain` proof negotiation, `mining.set_target` / `mining.set_difficulty` VarDiff updates, `SO_KEEPALIVE`, stall detection (`--stratum-stall-secs 450`), exponential reconnect backoff, and automatic 10-minute primary-pool recovery.
 
-### Peryn Pool (TLS + Zstd Auto)
+Replace `POOL:PORT` with the address from your pool's own site. The pool has to accept FP8 (Certificate v4) work. We don't name a pool yet: first one has to accept a Fabled share on Pearl's main network, and that can only happen after the switch to FP8.
+
+### Pool with TLS
 
 ```bash
-fp8-miner -o stratum+ssl://pool.peryn.ai:3443 -u YOUR_PRL_WALLET.rig01
+fp8-miner -o stratum+ssl://POOL:PORT -u YOUR_PRL_WALLET.rig01
 ```
 
-### Kryptex Pool (TLS)
+### Pool without TLS
 
 ```bash
-fp8-miner -o stratum+ssl://prl.kryptex.network:8048 -u YOUR_PRL_WALLET.rig01
+fp8-miner -o stratum+tcp://POOL:PORT -u YOUR_PRL_WALLET.rig01
 ```
 
-### HeroMiners (TLS + `plain_proof_zst` Auto)
-
-```bash
-fp8-miner -o stratum+ssl://pearl.herominers.com:1200 -u YOUR_PRL_WALLET.rig01
-```
-
-### LuckyPool (TLS + Optional SPKI Certificate Pin)
+### Pool with its Own Certificate (SPKI Pin)
 
 ```bash
 fp8-miner \
-  -o stratum+ssl://prl.luckypool.io:3360 \
+  -o stratum+ssl://POOL:PORT \
   --tls-spki-pin YOUR_BASE64_SHA256_SPKI_PIN \
   -u YOUR_PRL_WALLET.rig01
-```
-
-### Suprnova
-
-```bash
-fp8-miner -o stratum+tcp://prl.suprnova.cc:3374 -u YOUR_ACCOUNT.worker01 -p x
 ```
 
 ### Multi-Pool Failover (Automatic Primary Recovery)
@@ -127,7 +118,7 @@ Pass comma-separated or repeated `-o` flags (primary first, backup second):
 
 ```bash
 fp8-miner \
-  -o stratum+ssl://pool.peryn.ai:3443,stratum+ssl://prl.kryptex.network:8048 \
+  -o stratum+ssl://POOL:PORT,stratum+ssl://BACKUP:PORT \
   -u YOUR_PRL_WALLET.rig01
 ```
 
@@ -178,7 +169,7 @@ percent = 2.0              # Fixed at 2 % in public release builds
 bind = "127.0.0.1:9191"    # exposes GET /metrics (JSON) and GET /health
 
 [[pools]]
-url = "stratum+ssl://pool.peryn.ai:3443"
+url = "stratum+ssl://POOL:PORT"
 wallet = "YOUR_PRL_WALLET"
 worker = "rig01"
 pass = "x"
@@ -186,7 +177,7 @@ proof_encoding = "auto"    # auto | plain | gzip | zstd
 tls_insecure = false
 
 [[pools]]
-url = "stratum+ssl://prl.kryptex.network:8048"
+url = "stratum+ssl://BACKUP:PORT"
 wallet = "YOUR_PRL_WALLET"
 worker = "rig01"
 pass = "x"
@@ -214,6 +205,8 @@ max_temp_c = 84.0          # linear derate starts at max_temp_c - 8 C
 
 ### Linux `systemd` (24/7 Unattended Rigs)
 
+> We haven't tested this service in long runs yet. Try it while you can watch the rig.
+
 Fabled installs a strict two-tier fault isolation model:
 - **Tier 1 (recoverable VRAM / transient errors):** drops the arena first (`Option<GpuPipeline>`, never doubling VRAM), backs off `2s -> 4s -> 8s -> 30s`, and steps down geometry through the VRAM fallback ladder on `rc == -3`.
 - **Tier 2 (sticky CUDA `700`/`719`/`46`, `NVML_ERROR_GPU_IS_LOST`, deadlocked heartbeat, or, with autotune on, an SDC canary fault that the closed-loop V/f backoff cannot recover):** drains healthy GPUs cleanly and exits with **`42` (`EX_GPU_FATAL`)**. Without autotune an SDC canary fault is logged and counted, your tune is left as configured, mining continues and the canary is re-run at its normal cadence (bad shares never leave the miner: every hit is CPU-verified before it is submitted).
@@ -221,7 +214,7 @@ Fabled installs a strict two-tier fault isolation model:
 Install the release binary, hardened config (`0600`), and unit file from `scripts/fp8-miner.service`:
 
 ```bash
-sudo install -m 755 target/release/fp8-miner /usr/local/bin/fp8-miner
+sudo install -m 755 fp8-miner /usr/local/bin/fp8-miner
 sudo install -d -m 750 /etc/fp8-miner
 sudo install -m 600 fp8-miner.toml /etc/fp8-miner/fp8-miner.toml
 sudo install -m 644 scripts/fp8-miner.service /etc/systemd/system/fp8-miner.service
@@ -232,18 +225,19 @@ journalctl -u fp8-miner.service -f
 
 `fp8-miner init` creates `fp8-miner.toml` with `0600` permissions on Unix and refuses to overwrite an existing file unless `--force` is passed. `Restart=always` + `RestartForceExitStatus=42` with `StartLimitBurst=5` guarantees clean recovery on sticky GPU faults without tight crash loops.
 
-### HiveOS / Mining OS Custom Miner Notes
+### HiveOS
 
-- Ready-to-package HiveOS custom miner scripts live in `hiveos/` (`h-manifest.conf`, `h-config.sh`, `h-run.sh`, `h-stats.sh`; see `hiveos/README.md`).
+**Not ready yet.** The HiveOS package of `v1.0.0-rc.1` doesn't install: HiveOS stops with "Unable to install miner", because of the dash in the version number. Please don't use it yet. We're working on a new package. The scripts for it are in `hiveos/`.
+
+### Notes for Any Rig
+
 - The release binary links `cudart_static` and lazily `dlopen`s `libcuda`, `libnvidia-ml`, and `libcublasLt` (**0** CUDA/cuBLAS shared-library dependencies).
 - Use `CUDA_DEVICE_ORDER=PCI_BUS_ID` in the environment (Fabled also binds NVML strictly by PCI Bus ID internally).
 - Metrics endpoints: JSON at `http://127.0.0.1:9191/metrics` and Prometheus text format at `http://127.0.0.1:9191/metrics/prometheus`. Remember to divide `TFLOP/s` by `2` when reporting Pearl consensus `TH/s`.
 
-### Windows 11 + WSL2
+### Windows and WSL2
 
-1. Install the latest Windows NVIDIA Blackwell driver (`570+`) on the Windows host (do **not** install a Linux kernel GPU driver inside WSL2).
-2. Inside WSL2 Ubuntu/Arch, install CUDA Toolkit `12.8+` (`cuda-toolkit` without driver) and Rust `stable`, then build `fp8-miner`.
-3. Run `fp8-miner selftest --all` and mine with `--preset desktop` or `--preset balanced` if sharing the GPU with the Windows desktop. Manage power limits and fan curves via MSI Afterburner / NVIDIA App on the Windows host.
+We haven't tested Fabled on Windows or in WSL2 yet, so we have no steps for them.
 
 ---
 
@@ -301,7 +295,7 @@ SM lock:
 | Balanced | `1,942 MHz` | `810` | `+900` | `319.50` | `410.7 W` | `0.778` |
 | Balanced | `1,942 MHz` | `810` | `+1000` | `314.57` | `397.2 W` | `0.792` |
 | Efficiency | `1,717 MHz` | `810` | `+1000` | `282.71` | `342.0 W` | `0.827` |
-| Eco | `1,200 MHz` | `810` | `+800` | `197.78` | `226.8 W` | `0.872` |
+| 1,200 MHz (no profile of `v1.0.0-rc.1`) | `1,200 MHz` | `810` | `+800` | `197.78` | `226.8 W` | `0.872` |
 
 These are tunes you apply yourself (without autotune the miner writes exactly what you configure), for example
 Balanced on GPU 0 as root:
@@ -507,7 +501,7 @@ Use `autotune` to sweep geometries, locate the per-card **`P3` vs. `P1` L2/XBAR 
 fp8-miner autotune --device 0 --objective efficiency
 
 # Full XBAR crossover + V/f frontier search saving multi-profile v2 vf_<pci>.toml
-sudo ./target/release/fp8-miner autotune \
+sudo ./fp8-miner autotune \
   --device 0 --efficiency --apply-clocks \
   --xbar-crossover --vf-frontier --save-vf-profile \
   --thermal-soak-secs 45 \
@@ -515,8 +509,8 @@ sudo ./target/release/fp8-miner autotune \
 
 # Mine with autotune on: load the saved per-GPU v2 V/f profile (UUID-checked + startup Layer A
 # canary + thermal derating + closed-loop SDC backoff), inside autotune's limits
-sudo ./target/release/fp8-miner \
-  -o stratum+ssl://pool.peryn.ai:3443 -u YOUR_PRL_WALLET.rig01 \
+sudo ./fp8-miner \
+  -o stratum+ssl://POOL:PORT -u YOUR_PRL_WALLET.rig01 \
   --preset efficiency --autotune --vf-backoff-floor 0
 ```
 
@@ -575,6 +569,7 @@ sudo ./target/release/fp8-miner \
 
 Each tested SKU file in `configs/` (`rtx5090.toml`, `rtx5070ti.toml`, `rtx5060ti_8gb.toml`, `rtx5060ti_16gb.toml`) carries a `[[profiles]]` table selectable via `fp8-miner mine --profile <name>` (or `[miner] profile = "<name>"` in `fp8-miner.toml`), and on `bench-pipeline --profile <name>`:
 
+- **Before you use one:** a profile needs `sudo`, because it changes clocks. Don't use one on a card with a monitor plugged in: it locks the memory clock, and with a screen on that made our RTX 5090 much slower. The RTX 5090 has no `eco` profile in `v1.0.0-rc.1`.
 - **Stock vs. `-uv`:** `<name>` (`max`, `balanced`, `efficiency`, `eco`) applies the tested clocks, offset, memory clock, shape, and optional power limit at **stock voltage** (zero voltage writes). Appending `-uv` (e.g. `--profile balanced-uv`) opts into the tested `undervolt_mv` and goes through **every** `--undervolt` gate: root (`euid == 0`), exact driver allowlist (`620.70.06`), full SM clock lock, TOML `undervolt_ack_sticky = true` (when configured in TOML), `--autotune` refusal, the GB206 offset guard, and the post-apply 0-ULP + Layer A/B selftest.
 - **Per-GPU resolution & precedence:** In multi-GPU rigs, `--profile` resolves per GPU from its own SKU table (cards without a profile table — RTX 5080 / RTX 5070 — mine with no tune and log a note; `-uv` on a stock-only entry such as 5060 Ti `max-uv` mines at stock voltage with a note). Explicit user flags (`--core-clock-mhz`, `--mem-clock-mhz`, `--power-limit-w`, `--core-offset-mhz`, `--undervolt`, or `[[gpus]]` entries) always win field-by-field and are logged at startup. `--profile` is refused with `--autotune` in v1.
 - **Universal deferred loaded-reference apply (`OQ-061`):** On all Blackwell GPUs using `--undervolt` (GB202, GB203, and GB206), the miner runs a `15 s` stock-voltage mining warm-up followed by a `5 s` 5 Hz loaded voltage/clock sample before computing and applying the voltage shift. This prevents cold-start deep-idle voltage reads from under-shifting the curve and clipping SM clocks.
@@ -610,9 +605,9 @@ Each tested SKU file in `configs/` (`rtx5090.toml`, `rtx5070ti.toml`, `rtx5060ti
 # Preview resolved profile settings with zero GPU writes:
 fp8-miner mine -c configs/rtx5070ti.toml --profile balanced-uv --print-plan --source sim
 
-# Run with stock voltage (no root needed for voltage) or opt-in undervolt (root + allowlisted driver):
-fp8-miner mine --profile balanced -o stratum+ssl://pool.peryn.ai:3443 -u WALLET.rig01
-sudo fp8-miner mine --profile balanced-uv -o stratum+ssl://pool.peryn.ai:3443 -u WALLET.rig01
+# Run at stock voltage, or with the opt-in undervolt (allowlisted driver only). Both need root:
+sudo fp8-miner mine --profile balanced -o stratum+ssl://POOL:PORT -u WALLET.rig01
+sudo fp8-miner mine --profile balanced-uv -o stratum+ssl://POOL:PORT -u WALLET.rig01
 ```
 
 ### Experimental Core Voltage Control (`--undervolt`)
@@ -655,6 +650,7 @@ Passing `-o/--pool` or `-c/--config` directly routes implicitly to `fp8-miner mi
 | `fp8-miner selftest [--all]` | Verify 0-ULP `B200` GEMM parity, `16x32` & `4x128` openings, and NVML PCI binding. |
 | `fp8-miner autotune` | Steady-state 5 Hz NVML `TFLOP/W` / `TFLOP/s` autotuner with B200 parity gate. |
 | `fp8-miner info [-c FILE]` | List detected CUDA GPUs, PCI Bus IDs, L2 sizes, policy, and optional config summary. |
+| `fp8-miner bench [--device N]` | Show your live hashrate until you press Ctrl+C. Needs no pool and no wallet. |
 | `fp8-miner bench-pipeline -c configs/rtx5090.toml` | Benchmark end-to-end 100% GPU-resident pipeline (`--rounds`, `--verify-hit`, `--json`). |
 | `fp8-miner bench-gemm [--sweep]` | Benchmark raw `sm_120a` `QMMA.SF` kernel against `cuBLASLt` FP8 baseline. |
 | `fp8-miner bench-prover` | Benchmark local CPU Plonky2 v4 ZK proving latency on a live GPU hit. |
@@ -686,8 +682,8 @@ Passing `-o/--pool` or `-c/--config` directly routes implicitly to `fp8-miner mi
 | `--undervolt <MV[,...]>` | — | Opt-in experimental NVVDD core voltage target (`650..=900` mV, `0` = unchanged). Root + allowlisted driver (`620.70.06`) + `--full-clock-lock` required; refused with `--autotune`; zero VFE writes; sticky until `restore-state` or reboot if `SIGKILL`ed. |
 | `--undervolt-dry-run` | `false` | Zero-write dry run for `--undervolt`: runs all structural checks and prints planned voltage writes without writing anything (works unprivileged). |
 | `--profile <NAME[-uv]>` | — | Select a tested per-GPU operating profile (`max`, `balanced`, `efficiency`, `eco`, or `<name>-uv` for opt-in undervolt). Resolved from each GPU's SKU table; explicit flags win field-by-field; refused with `--autotune`. |
-| `--operands <stock\|eco\|eco1\|eco2>` | `stock` | Operand generation mode. `eco` picks the best measured low-toggle clean layout for the die (`eco2` on RTX 5070 Ti / 5060 Ti class, `eco1` on RTX 5090). TOML `operands = "eco"` (top level or `[miner]`). |
-| `--allow-eco-uv` | `false` | Explicit OQ-069 ack allowing `--operands eco` with `--undervolt` or a `-uv` profile on an RTX 5090 (TOML `allow_eco_uv = true`). |
+| `--operands <stock\|eco\|eco1\|eco2>` | `stock` | **Not in `v1.0.0-rc.1`.** Operand generation mode. `eco` picks the best measured low-toggle clean layout for the die (`eco2` on RTX 5070 Ti / 5060 Ti class, `eco1` on RTX 5090). TOML `operands = "eco"` (top level or `[miner]`). |
+| `--allow-eco-uv` | `false` | **Not in `v1.0.0-rc.1`.** Explicit OQ-069 ack allowing `--operands eco` with `--undervolt` or a `-uv` profile on an RTX 5090 (TOML `allow_eco_uv = true`). |
 | `--print-plan` | `false` | Print the resolved per-GPU operating plan (profile, shape, clocks, voltage) and exit without touching any GPU hardware. |
 | `--power-save` | `false` | Opt-in power saving (alias `--auto-p3`, TOML `[miner].power_save`). Holds the GDDR7 clock at `P3` (the supported clock nearest half speed, `7,001 MHz` on an RTX 5090) once that GPU's display has been off for `8 s`, and releases it within about `1-2 s` of the display being on or its state unknown. Never locks below `2,500 MHz`. A GPU with its own `--mem-clock-mhz` / `mem_clock_mhz` keeps that setting. Works with or without `--autotune`. Direct NVML needs root (non-root with `CAP_SYS_ADMIN` is refused) and arms only with `--preset efficiency`, a core clock on an L2-resident shape (any preset; held as a full lock while `P3` is held), or a core clock lock at or below the saved `[xbar]` knee (otherwise `power_save_state = refused`); it also releases `P3` and refuses if the measured SM clock is above the `P3` ceiling (that core clock plus 15 MHz when armed on an L2-resident shape, else the saved knee, else `1,800 MHz`) after the lock or for `10 s` while held; on a LACT desktop use the `power_save_on_cmd` / `power_save_off_cmd` hooks instead (not restricted). See [`--power-save`](#--power-save-display-off-p3) in §6. |
 | `--autotune` | `false` | Opt in to autotune's scope: load per-GPU `vf_<pci>.toml` v2 (UUID-checked, preset-matched, thermal V/f derated, startup Layer A canary), closed-loop SDC V/f backoff, and autotune's limits. `--use-vf-profile` is the old name. |
@@ -724,7 +720,7 @@ miner prints one warning per old TOML key at load. New configs and docs use the 
 | `autotune --core-offsets-mhz`, `--core-clocks-mhz`, `--mem-clocks-mhz`, `--power-limits-w` | `--core-offsets`, `--core-clocks`, `--mem-clocks`, `--power-limits` |
 | `--full-clock-lock` / TOML `[[gpus]] full_clock_lock` | `--core-clock-lock` / `core_clock_lock` |
 
-`--operands eco|eco1|eco2`, `--allow-eco-uv` and the `eco` profile keep their names.
+`--operands eco|eco1|eco2`, `--allow-eco-uv` and the `eco` profile keep their names. `--operands`, `--allow-eco-uv` and `undervolt curve` are not in `v1.0.0-rc.1`: passing them stops the miner with an error.
 
 > **Dev fee:** Fixed at `2 %` in public release builds (`--dev-fee`, `--no-dev-fee`, and non-`2` `[fee].percent` values are rejected).
 
@@ -751,7 +747,7 @@ Fabled includes an open-source, auditable **`2 %` fixed dev fee** in public rele
 2. **Hard-Locked `0 %` Off-Pool:** Always `0 %` in `--source sim`, `bench-*`, `autotune`, `selftest`, and whenever the user's pool is disconnected.
 3. **Zero-`B`-Rebuild Time-Slicing:** At `2 %`, the scheduler runs one `30s` window every `25.0 minutes` (`1,500s`, timed from the scheduled window open for an exact `2.00 %` long-run share, with uniform random initial delay in `[10m, 25m]`), pre-warming an isolated TLS Stratum connection `10s` early and selecting the user's cached `STATE_WINDOW_DEPTH = 4` ancestor so `B_fp8` stays resident in VRAM/L2 with **zero rebuild overhead** and **zero user-pool VarDiff disruption**.
 4. **Zero Catch-Up Debt:** If dev pools are unreachable or on a different chain (e.g. `testnet2` / private solo chain), the window aborts cleanly with zero user stall and zero accrued debt.
-5. **Real-Time `/metrics` Audit:** Inspect live round accounting at any time:
+5. **Real-Time `/metrics` Audit:** Start the miner with `--metrics-bind`, then inspect live round accounting at any time:
 
 ```bash
 curl -s http://127.0.0.1:9191/metrics | jq '{
@@ -775,5 +771,5 @@ curl -s http://127.0.0.1:9191/metrics | jq '{
 | Miner exits with code `42` (`EX_GPU_FATAL`) | Tier-2 fault: sticky CUDA `700`/`719`/`46`, `NVML_ERROR_GPU_IS_LOST`, deadlocked GPU, or (autotune on only) an **SDC canary bit-flip** the V/f backoff could not recover. | Check `journalctl -u fp8-miner` for PCI Bus ID and reason. If caused by SDC canary or CUDA `700`, reduce undervolt/core offset by `-30 MHz` and re-run `fp8-miner selftest --all`. |
 | `SDC canary FAULT ... autotune off: tune left as configured, mining continues` | A canary found a bit error and autotune is off, so the miner does not change your tune. | Your tune is unstable at the current temperature. Lower the core offset or clock yourself, or turn on `--autotune` to let the miner step down. Shares stay valid (CPU-verified before submit). |
 | TLS handshake error on `stratum+ssl://` | Pool uses a self-signed or private CA certificate. | Obtain the pool's SHA-256 SPKI pin and pass `--tls-spki-pin <PIN>` (prefer pinning over `--tls-insecure`). |
-| Lower than expected desktop hashrate | Active Wayland/X11/Windows desktop compositing shares SM/memory bandwidth (~8–16% overhead depending on clock). | Turn displays off (DPMS) when unattended, or use `--preset desktop --auto-yield throttle` while working interactively. |
+| Lower than expected desktop hashrate | Active Wayland/X11 desktop compositing shares SM/memory bandwidth (~8–16% overhead depending on clock). | Turn displays off (DPMS) when unattended, or use `--preset desktop --auto-yield throttle` while working interactively. |
 | Need to test without Tier 3 fragment kernel, TMA, or CUDA Graphs | Diagnostic fallback escape hatches. | `FP8_FRAG_V2=0`, `FP8_FRAG_TILE=128x128`, `FP8_DISABLE_FRAG=1`, `FP8_DISABLE_TMA=1`, `FP8_NO_CUDA_GRAPH=1`, `FP8_NO_L2_PIN=1`, `FP8_SINGLE_STREAM=1`. |
