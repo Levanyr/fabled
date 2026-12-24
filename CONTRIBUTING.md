@@ -15,7 +15,8 @@ cargo test --release --workspace --features fp8-cuda-sys/stub-kernels
 ```
 
 A `stub-kernels` build compiles and runs every GPU-free test; its binary cannot mine (every
-GPU call returns an error). To build a working miner, link the release kernel library:
+GPU call returns an error). A working miner needs the release kernel library. `v1.0.0-rc.1` was
+released without it; it comes with a later release. You can then link it like this:
 
 ```bash
 FP8_KERNELS_PREBUILT=/path/to/libfabled_kernels.a cargo build --release -p fp8-miner
