@@ -33,6 +33,8 @@ Setup in four steps, hashrates and answers: **[fabledminer.dev](https://fabledmi
 | Other RTX 50 cards, such as the RTX 5060 and laptop cards | Not tried | none |
 | RTX 40 / 30 series, Hopper and older | Not supported | — |
 
+The `eco` profile for the RTX 5090 isn't in `v1.0.0-rc.1`. It comes with the next release.
+
 Requirements: 64-bit Linux (x86_64) with glibc 2.35 or newer, such as Ubuntu 22.04, and NVIDIA
 driver 575.51 or newer. You don't need to install CUDA.
 
